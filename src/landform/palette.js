@@ -38,6 +38,8 @@ const MINERAL = [
 ];
 
 export function landPalette(pal) {
+  // Vesper: an authored world may bring its own ten reflectances, in LAND's order
+  if (pal.cover) return pal.cover.map((c) => [...c]);
   if (pal.mineral) return MINERAL.map((c, i) => i === 9 && pal.water ? [pal.water.r, pal.water.g, pal.water.b] : c.map((v, k) => v * pal.mineral[k]));
   const own = { meadow: pal.meadow ?? pal.land?.[2]?.c, rock: pal.rock, sand: pal.land?.[0]?.c, snow: pal.snow };
   return LAND.map(([, c, kin, share]) => {
@@ -91,6 +93,8 @@ export function landColourAt(field, dir, h, slope, out, leaves = false) {
   mix(a, a, b, rock);
   if (h < 6) mix(a, a, p[leaves ? STRAW : BEACH], (leaves ? 0.8 : 1) * strandAt(field, x, y, z, h, tilt, river, g.shore));
   if (river < 60 && !leaves) { const top = floodLine(river); mix(a, a, p[PALE], 0.5 * (1 - smoothstep(top - 0.1, top + 0.16, g.rel))); }
+  // Vesper: authored ground the landform cannot know of (salt pans, red beaches)
+  if (field.chartGround) field.chartGround(dir, h, tilt, a, leaves);
   return out.setRGB(a[0], a[1], a[2]);
 }
 

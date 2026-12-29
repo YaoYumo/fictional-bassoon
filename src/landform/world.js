@@ -4,11 +4,14 @@
 import { clamp } from '../noise.js';
 import { makeRng } from '../rng.js';
 import { buildLandform } from './build.js';
+import { isVesperTuning, vesperLandformSpec } from '../vesper/world.js';
 
 const KEEP = 8, THREADS = 2, maps = new Map(), pending = new Map();
 let crew = null, serial = 0;
 
 export function landformSpec({ seed, R, type, formation, tuning }) {
+  // Vesper: an authored world stands on its chart, not on drawn plates
+  if (isVesperTuning(tuning)) return vesperLandformSpec({ seed, R });
   // acid stands in the lowest basins only, and what holds a slope is the rock
   if (type === 'toxic') return { seed, R, water: true, land: 0.85 + 0.08 * makeRng(seed + ':minerals')(), islands: 0.3,
     activity: clamp((formation?.tectonicActivity ?? 0.75) * 0.8, 0.45, 0.9), relief: 1, snow: 2400, rain: 0.34 };

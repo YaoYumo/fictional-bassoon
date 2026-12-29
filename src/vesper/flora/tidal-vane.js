@@ -1,0 +1,90 @@
+// 潮扇 · Tidal Vane (Flora 03 — 双鳍闸 · 潮间带, 12–22 cm).
+// "红褐色固着盘贴住玄武岩。水漫过基部后，扇叶沿褶展开。退潮露出水面时，叶片
+// 合拢" — a red-brown holdfast on basalt; a pleated fan, blue-black with golden
+// margins, open under water; closed into a ribbed spindle when the tide leaves.
+// `open` (0 exposed .. 1 submerged) blends the two forms, so a sluice wall of
+// them reads the tide: "展开的扇叶从下往上逐层增多，说明潮水正在上涨".
+// Geometry authored in cm, Y up; see kit.js for the conventions.
+import { C, S, PI, TAU, Y, abs, add, at, bead, clip, finish, fork, lerp3, max, min, mix, mul, pow, rng, sheet, smooth, sphere, twig, unit, mesh } from './kit.js';
+
+export const mats = [['Fan • lamina', 0.06, 0.30], ['Holdfast', 0, 0.55], ['Fibrous roots', 0, 0.68], ['Water film', 0.22, 0.125]];
+
+const DEEP = [0.050, 0.120, 0.135], TEAL = [0.085, 0.205, 0.215], GOLD = [0.80, 0.55, 0.13], CREST = [0.48, 0.40, 0.17], HOLD = [0.36, 0.095, 0.035];
+
+export function make(opts = {}) {
+  const config = Object.assign({ seed: 6120, open: 1, height: 17, fans: 0, dew: true, lod: 0 }, opts);
+  const { lod, dew } = config, seed = config.seed >>> 0, r = rng(seed), open = clip(config.open);
+  const target = clip(config.height, 12, 22);
+  const hold = mesh('Holdfast', 1), drops = mesh('WaterFilm', 3), fans = [];
+
+  // ---- the holdfast: a flattened, lobed pad gripping the rock
+  sphere(hold, [0, 0.35, 0], [3.4, 0.75, 3.0], lod ? 12 : 26, lod ? 5 : 10, HOLD, 0.34, r(0, TAU));
+  const lobes = lod ? 5 : 11;
+  for (let i = 0; i < lobes; i++) {
+    const a = i / lobes * TAU + r(-0.25, 0.25), d = r(2.4, 3.6), s = r(0.7, 1.25);
+    sphere(hold, add(mul([C(a), 0, S(a)], d), [0, 0.18, 0]), [1.2 * s, 0.35 * s, 0.95 * s], lod ? 7 : 12, lod ? 3 : 6, mul(HOLD, r(0.8, 1.2)), 0.3, a);
+  }
+
+  const count = config.fans || (r() < 0.62 ? 1 : r() < 0.7 ? 2 : 3);
+  for (let f = 0; f < count; f++) {
+    const g = fork(seed, 50 + f), dd = fork(seed, 90 + f);
+    const main = f === 0, scale = main ? 1 : g(0.45, 0.7);
+    const yaw = main ? g(-0.3, 0.3) : g(0, TAU), X = [C(yaw), 0, S(yaw)], Z = [-S(yaw), 0, C(yaw)];
+    const base = main ? [0, 0.6, 0] : add(mul(X, g(-1.5, 1.5)), [0, 0.5, g(-1, 1)]);
+    // the stipe
+    const R0 = 14.5 * scale * g(0.9, 1.1), stipe = R0 * 0.12, O = add(base, [0, stipe, 0]);
+    twig(hold, [base, add(base, [0, stipe * 0.5, 0.15]), O], 0.55 * scale, lod ? 4 : 7, HOLD, (t) => (0.75 - 0.3 * t) * scale, (t) => lerp3(HOLD, CREST, 0.5 * t));
+    // the fan
+    const ribs = Math.round(g(16, 24)), A = mix(0.22, g(2.0, 2.5), open), skew = g(0.08, 0.28), asym = g(0.2, 0.45);
+    const curl = g(0.10, 0.22) * open, ruffle = g(0.025, 0.05), pleat = mix(0.11, g(0.05, 0.075), open);
+    const L = mesh('Fan_' + (f + 1), 0); L.tex = 2;
+    const cols = lod ? Math.max(12, ribs) : ribs * 4, rows = lod ? 6 : 18;
+    const fan = (u, v) => {
+      // open: a pleated half-disc, its upper edge higher on one side and curling over
+      const a = mix(-A / 2, A / 2, u) + skew * open, Rf = R0 * (1 + asym * (u - 0.5) * open) * (1 + ruffle * S(u * ribs * TAU * 0.5 + seed));
+      const rv = Rf * pow(v, 0.92);
+      const zig = pleat * R0 * pow(v, 0.8) * S(ribs * u * PI) * (0.45 + 0.55 * open);
+      const lip = curl * R0 * smooth(0.62, 1, v) * (0.4 + 0.6 * smooth(0.45, 1, u));
+      const edge = ruffle * R0 * S(u * ribs * TAU + 1.7) * smooth(0.82, 1, v);
+      let p = add(O, add(mul(X, S(a) * rv), mul(Y, C(a) * rv)));
+      p = add(p, mul(Z, zig + lip * 0.8 + edge));
+      p = add(p, [0, -lip * 0.7 * smooth(0.55, 1, u), 0]);
+      // closed: a pointed spindle of the same pleats, standing on the stipe
+      const phi = u * TAU, bulge = R0 * 0.16 * pow(S(PI * pow(v, 0.85)), 0.9) * (1 + 0.14 * C(ribs * phi * 0.5));
+      const bud = add(O, add(mul(Y, R0 * 1.12 * v), add(mul(X, C(phi) * bulge), mul(Z, S(phi) * bulge))));
+      return open >= 1 ? p : open <= 0 ? bud : lerp3(bud, p, smooth(0, 1, open));
+    };
+    sheet(L, cols, rows, (u, v) => {
+      const crest = pow(0.5 + 0.5 * C(ribs * u * TAU), 8), margin = smooth(0.74, 0.98, v) * (0.55 + 0.45 * open);
+      let c = lerp3(DEEP, TEAL, smooth(0.15, 0.7, v));
+      c = lerp3(c, CREST, 0.55 * crest * smooth(0.1, 0.5, v));
+      c = lerp3(c, GOLD, margin + (1 - open) * 0.25 * crest);
+      return { p: fan(u, v), c: c.map((x) => clip(x)) };
+    }, 0.06 * scale);
+    fans.push(L);
+    if (dew && !lod) {
+      // a film left in the folds: beads along the pleats near the margin
+      const n = Math.floor(mix(26, 8, open) * dd(0.6, 1.4));
+      for (let j = 0; j < n; j++) {
+        const u = dd(0.04, 0.96), v = dd(0.35, 0.97), p = fan(u, v), q = fan(min(1, u + 0.01), v), w = fan(u, min(1, v + 0.01));
+        const T = unit(add(q, mul(p, -1))), A2 = unit(add(w, mul(p, -1))), N = unit([T[1] * A2[2] - T[2] * A2[1], T[2] * A2[0] - T[0] * A2[2], T[0] * A2[1] - T[1] * A2[0]]);
+        const rr = dd(0.08, 0.22) * scale;
+        bead(drops, at(p, N, rr * 0.9), rr, [T, N, A2], lod);
+      }
+    }
+  }
+  return finish([...fans, hold, drops], target, { N: count, config });
+}
+
+export const species = {
+  id: 'tidalVane', zh: '潮扇', en: 'Tidal Vane',
+  defaults: { seed: 6120, open: 1, height: 17, fans: 0, dew: true, lod: 0 },
+  seeds: [6120, 48, 731, 2900, 11, 4096],
+  view: { yaw: -0.25, pitch: 0.18 },
+  params: [
+    { key: 'open', zh: '浸没 / 展开', min: 0, max: 1, step: 0.05, note: '退潮 · 合拢 / 涨潮 · 展开' },
+    { key: 'height', zh: '株高 (cm)', min: 12, max: 22, step: 0.5 },
+    { key: 'fans', zh: '扇叶数', min: 0, max: 3, note: '0 = 随种子' },
+  ],
+  make, mats,
+};

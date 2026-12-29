@@ -3,6 +3,7 @@
 // explicit without forking the procedural algorithms.
 
 import { ACTIVE_SCALE, projectSystemScale } from './universe-scale.js';
+import { VESPER_BODY_ID, VESPER_SYSTEM_ID, VESPER_TUNING } from './vesper/world.js';
 
 export const ACTIVE_GALAXY_ID = 'milky-way';
 
@@ -107,6 +108,10 @@ export const WORLD_CONFIG = Object.freeze({
             }),
           }),
         }),
+        // 潮痕 · Vesper: an authored world (src/vesper/world.js, design/vesper/).
+        [VESPER_SYSTEM_ID]: Object.freeze({
+          [VESPER_BODY_ID]: VESPER_TUNING,
+        }),
       }),
     }),
   }),
@@ -162,6 +167,10 @@ export function applySystemBodyTuning(spec, resolveTuning, scale = ACTIVE_SCALE)
     if (!tuning) return body;
     const tuned = { ...body, orbit: body.orbit ? { ...body.orbit } : body.orbit };
     if (typeof tuning.type === 'string') tuned.type = tuning.type;
+    // Vesper: an authored world may carry its own name, day and tilt
+    if (typeof tuning.name === 'string') { tuned.name = tuning.name; tuned.properName = tuning.name; }
+    if (Number.isFinite(tuning.rotationPeriodHours)) tuned.rotationPeriodHours = tuning.rotationPeriodHours;
+    if (Number.isFinite(tuning.axialTilt)) tuned.axialTilt = tuning.axialTilt;
     if (Number.isFinite(tuning.radiusMeters)) tuned.radius = Math.max(1000, tuning.radiusMeters);
     if (typeof tuning.oceanProfile === 'string') tuned.oceanProfile = tuning.oceanProfile;
     if (typeof tuning.seaWater === 'string') tuned.seaWater = tuning.seaWater;

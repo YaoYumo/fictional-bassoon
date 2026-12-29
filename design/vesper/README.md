@@ -1,0 +1,74 @@
+# Vesper / 潮痕
+
+One hand-built planet in a fixed system. It follows the design atlas: the land and sea of
+the concept map, the drowned crater ring (环海) with its west breach, the east-lee salt
+basins (白脊盐原), and five plants. This round builds the world only. Gameplay comes later.
+Everything here runs on the CPU and is checked in node. The game renderer is not involved yet.
+
+| | |
+|---|---|
+| Host | `MW-0919` 欧拉 伽马-8576星系, `planet-4`, retyped `lush` (`src/world-config.js` → `VESPER_TUNING`) |
+| Body | R 1,062 km · 0.17 g · 31 h day · tilt 19° · water ≈ 51% (2.3% of it under shelf ice) |
+| Crater | centre 15.94°N −0.40°E, radius 313 km, breach west, rim 4–6 km, floor −300 m |
+| Salt | 1.4% of the globe, centroid 16.8°N 70.9°E |
+
+## How it is built
+
+- **Chart:** `tools/vesper/bake-chart.py` reads `source/land-mask.png` and
+  `source/surface-albedo.jpg`. From them it writes `src/vesper/chart-data.js`: crust height,
+  rock, ice, salt, shelf and albedo, plus the basin frame. Run it with `--check` to measure
+  without writing.
+- **Landform:** `src/landform/world.js` hands Vesper's tuning to `vesperLandformSpec`.
+  `buildLandform` then uses `createChartCrust` in place of the procedural plates. The game's
+  own carving, flooding and climate solve run on top of the chart. That gives rivers, rain
+  shadow and snow, and it keeps collision, scatter and LOD on the same pure functions as
+  every other world.
+- **Ground colour:**
+  - `VESPER_PALETTE` supplies the land ramp and the seabed stops.
+  - `pal.cover` supplies the ten linear ground reflectances.
+  - `planet.chartGround` (`src/vesper/attach.js`) paints the salt crust and ice caps. The
+    WGSL land cover should take the same terms when the renderer is ported.
+- **Habitat:** `src/vesper/habitat.js` → `habitatAt(planet, dir, out, scale)` returns a
+  density for each species. The rules come from the atlas:
+
+  | Species | Where it grows |
+  |---|---|
+  | 铜卷叶 | tide-pool rims and fog drip |
+  | 风梳木 | windward fog belt, 25–1,050 m |
+  | 潮扇 | intertidal basalt |
+  | 霜绒毯 | snow line and melt runnels |
+  | 盐窗囊 | cracks in the salt crust |
+
+  `scale` is the sample footprint in metres. Use 0 for scatter. For a map, pass the cell size:
+  the tide bands are only metres wide, so they count as present when the ground in the cell
+  spans them.
+- **Wind:** the belts match `landform/climate.js`. At the crater's latitude the air moves
+  east, so fog comes in through the breach and the salt basin sits in the lee.
+
+## Plants (`src/vesper/flora/`)
+
+Every species module exports `{ id, zh, en, defaults, seeds, params, make, mats }`. A plant
+is authored in centimetres and comes out of `make(opts)` in metres, as meshes
+`{ name, mat, p, n, uv, rgb, idx }` (see `kit.js`). There are four material classes:
+lamina, heart/bark/crust, roots and water. `lod: 1` gives a light version of each plant.
+
+| id | | Size | Reading the plant |
+|---|---|---|---|
+| `copperCoil` | 铜卷叶 | 15–30 cm | humidity uncurls the leaves. A verbatim port of `Vesper_Viewer_03`: seed 2718 is identical (13 leaves, 123,720 tris). |
+| `windHarp` | 风梳木 | 3–5 m | the crown leans downwind (+x) and the claw roots reach upwind. `wind`, `humidity`. |
+| `tidalVane` | 潮扇 | 12–22 cm | `open`: under water the fan opens; exposed by the tide it closes into a spindle. |
+| `frostWeave` | 霜绒毯 | 2–3 cm | `melt`: wet leaves are wine-red, dry ones grey and curled. The stolons run downhill (+x). |
+| `saltWindow` | 盐窗囊 | 5–12 cm | `plump`: pods are full where there is seep and shrivelled on old channels. `salt` is the crust. |
+
+`raster.js` is the viewer's software renderer. `glb.js` exports binary glTF.
+
+## Tools
+
+```
+npm run test:vesper                          # chart, body, landmarks, habitats, all five plants
+node tools/vesper/probe.js                   # body + landmark heights
+node tools/vesper/preview-planet.js --w 1024 # surface / relief / habitat / globe PNGs -> preview/
+node tools/vesper/preview-flora.js           # flora-<id>.png, -seeds.png, <id>.glb -> preview/
+```
+
+The GLBs are not committed (see `.gitignore`). Regenerate them with `preview-flora.js`.

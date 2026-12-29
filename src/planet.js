@@ -34,6 +34,8 @@ import { floraPalette } from './flora.js';
 import { crustFor } from './crust.js';
 import { SWARD, bareSpec } from './landform/bare.js';
 import { landformMap, landformSpec } from './landform/world.js';
+import { applyTunedPalette } from './vesper/palette.js';
+import { attachChart } from './vesper/attach.js';
 import { landColourAt } from './landform/palette.js';
 import { VolcanicPlumes } from './volcanic-plumes.js';
 import { surfaceTemperatureK } from './surface-climate.js';
@@ -150,6 +152,8 @@ export class Planet extends TerrainHeightField {
     // Relief grows with the world and can form kilometre-scale mountain belts.
     this.hAmp = Math.min(this.R * this.cfg.relief * (0.85 + rand() * 0.5), 7000 + rand() * 6000);
     this.gravity = 9.81 * surfaceGravity(this.R, isMoon, type);
+    // Vesper: an authored world may fix its own gravity (in g), below the procedural floor
+    if (Number.isFinite(this.tuning.surfaceGravity)) this.gravity = 9.81 * this.tuning.surfaceGravity;
     const pressureScale = atmosphere?.pressureBar == null ? 1 : clamp(Math.pow(atmosphere.pressureBar, 0.22), 0.08, 1.55);
     this.atmoDensity = this.cfg.atmoDensity * (0.7 + rand() * 0.6) * pressureScale;
     // too little air to draw (visiblePressure in atmosphere-chemistry.js) is none to the ground and to what blows over it
@@ -466,6 +470,8 @@ export class Planet extends TerrainHeightField {
 
     // ---- palette ----------------------------------------------------------
     this.buildPalette(rand);
+    // Vesper: an authored world's chart also knows its salt pans and ice caps
+    if (this.tuning.chart) attachChart(this);
 
     // axis tilt (rings, clouds, stripes)
     this.axisQuat = new THREE.Quaternion().setFromEuler(
@@ -754,6 +760,8 @@ export class Planet extends TerrainHeightField {
       }
       if (p.mineral) p.water = new THREE.Color().setRGB(...this.oceanClimate.scatter);
     }
+    // Vesper: an authored palette replaces the land hues and tempers the seabed
+    if (this.tuning.palette) applyTunedPalette(p, this.tuning.palette, { stops, col });
     // Colors are authored as sRGB hex and shaded in linear — and that
     // conversion has ALREADY happened. `col()` is `new THREE.Color(hex)`, and
     // with THREE.ColorManagement enabled (the r155+ default, and this project
