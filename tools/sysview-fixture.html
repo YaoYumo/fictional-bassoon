@@ -1,0 +1,70 @@
+<!doctype html>
+<meta charset="utf-8">
+<link rel="icon" href="data:,">
+<style>html,body,#host{width:100%;height:100%;margin:0;background:#020607}#labels{position:fixed;inset:0;pointer-events:none}</style>
+<script type="importmap">
+{"imports":{"three":"../vendor/three.module.js","three/addons/":"../node_modules/three/examples/jsm/"}}
+</script>
+<div id="host"></div><div id="labels"></div>
+<script type="module">
+  import { SystemView } from '../src/sysview.js';
+  import { generateBlackHoleSystemSpec, generateSystemSpec } from '../src/astronomy.js';
+  import { buildGalaxyCatalog } from '../src/galaxy-layout.js';
+
+  const toPreview = (star, spec) => {
+    const allBodies = [...spec.bodies, ...(spec.compactObjects || [])];
+    const indexById = new Map(allBodies.map((body, index) => [body.bodyId, index]));
+    return {
+      name: spec.name, properName: spec.properName, catalogId: spec.catalogId,
+      systemId: spec.systemId, isHome: spec.isHome, isBlackHoleSystem: !!spec.isBlackHoleSystem,
+      star, stars: spec.stars, binaryOrbit: spec.binaryOrbit,
+      bodies: allBodies.map((body, index) => ({
+        ...body, index, parentSpec: body.parentId ? indexById.get(body.parentId) : -1,
+        orbitSpec: body.orbit, orbit: body.orbit.renderRadius,
+      })),
+    };
+  };
+
+  const params = new URLSearchParams(location.search);
+  const seed = 'MILKY-038';
+  const catalog = buildGalaxyCatalog(seed);
+  const star = catalog[84];
+  const nextStar = catalog[167];
+  const scene = params.get('scene') || 'planetary';
+  const blackHole = scene === 'black-hole';
+  const switching = scene === 'switch';
+  const spec = blackHole
+    ? generateBlackHoleSystemSpec(seed, { id: 'milky-way-black-hole', name: '人马座 A*', systemName: '银河中心引力观测区' })
+    : generateSystemSpec(seed, star);
+  const nextSpec = generateSystemSpec(seed, nextStar);
+  const view = new SystemView({
+    host: document.getElementById('host'), labelHost: document.getElementById('labels'),
+    navArrow: null, nameTag: null,
+  });
+  await view.readyPromise;
+  view.buildSystem(toPreview(star, spec), 1200);
+  let frames = 0;
+  const draw = async () => {
+    view.frame(1 / 60);
+    frames++;
+    if (switching && frames === 8) {
+      await view.suspend();
+      view.buildSystem(toPreview(nextStar, nextSpec), 1200);
+    }
+    if (frames < (switching ? 28 : 12)) requestAnimationFrame(draw);
+    else window.SYSVIEW_RESULT = {
+      ready: true,
+      backend: 'webgl2',
+      scene,
+      previewId: view.preview?.star?.id,
+      expectedPreviewId: switching ? nextStar.id : star.id,
+      bodyCount: view.bodies.length,
+      shaderMaterials: view.scene.children.flatMap((root) => {
+        const materials = [];
+        root.traverse((object) => { if (object.material?.isShaderMaterial) materials.push(object.material.type); });
+        return materials;
+      }).length,
+    };
+  };
+  draw();
+</script>

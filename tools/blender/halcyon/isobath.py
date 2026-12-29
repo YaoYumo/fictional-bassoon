@@ -1,0 +1,1118 @@
+"""ISOBATH outer mould line. Coordinates here are (beam, aft, height) in metres.
+The build mirrors the longitudinal axis once before writing game nodes.
+"""
+
+from math import sin, cos, pi, radians, ceil
+from functools import lru_cache
+import bpy
+from mathutils import Vector, Matrix
+import numpy as np
+from . import expedition_decks as cabin
+
+sc = bpy.context.scene
+section = 'exterior'
+pivots = {}
+
+
+def moving(name, center):
+    global section
+    section = name
+    x, aft, height = center
+    pivots[name] = (x, height, aft)
+
+
+def mesh(n, vs, fs, m, bev=0, smooth=False):
+    me = bpy.data.meshes.new(n)
+    me.from_pydata(vs, [], fs)
+    me.materials.append(m)
+    me.update()
+    o = bpy.data.objects.new(n, me)
+    sc.collection.objects.link(o)
+    o['isobath'] = section
+    if smooth:
+        for f in me.polygons:
+            f.use_smooth = True
+    if bev:
+        mod = o.modifiers.new('Machined edge', 'BEVEL')
+        mod.width = bev
+        mod.segments = 3
+        mod = o.modifiers.new('Corner normals', 'WEIGHTED_NORMAL')
+        mod.keep_sharp = True
+    return o
+
+
+def tone(o, key):
+    """One paint value per fitted plate, from key(face). The finish leans and
+    shades a plate by it, so neighbours never reflect as a single sheet."""
+    paint = o.data.color_attributes.new('Color', 'FLOAT_COLOR', 'CORNER').data
+    for f in o.data.polygons:
+        a, b, c = key(f)
+        v = sin(a * 12.9898 + b * 78.233 + c * 37.719) * 43758.5453
+        for i in f.loop_indices:
+            paint[i].color = (0.18 + 0.64 * (v % 1), 0, 0, 1)
+    return o
+
+
+def mat(n, h, r, metal=0, coat=0, emit=0):
+    c = tuple(int(h[i : i + 2], 16) / 255 for i in (0, 2, 4))
+    c = tuple(v / 12.92 if v <= 0.04045 else ((v + 0.055) / 1.055) ** 2.4 for v in c)
+    m = bpy.data.materials.new(n)
+    m.diffuse_color = (*c, 1)
+    m.use_nodes = True
+    p = m.node_tree.nodes.get('Principled BSDF')
+    p.inputs['Base Color'].default_value = (*c, 1)
+    p.inputs['Roughness'].default_value = r
+    p.inputs['Metallic'].default_value = metal
+    p.inputs['Coat Weight'].default_value = coat
+    p.inputs['Coat Roughness'].default_value = 0.22
+    if emit:
+        p.inputs['Emission Color'].default_value = (*c, 1)
+        p.inputs['Emission Strength'].default_value = emit
+    return m
+
+
+main = mat('basalt-lacquer', '202223', 0.52, 0.10, 0.045)
+graph = mat('graphite-satin', '323333', 0.49, 0.18, 0.075)
+carbon = mat('carbon-laminate', '191B1D', 0.38, 0.13, 0.14)
+tile = mat('hot-ceramic', '282727', 0.72, 0.05)
+ti = mat('blasted-titanium', '85817C', 0.36, 0.74)
+alloy = mat('machined-nickel', 'ACA9A2', 0.31, 0.66)
+gunmetal = mat('heat-shield', '53565A', 0.48, 0.48)
+bronze = mat('thermal-bronze', '936847', 0.46, 0.61)
+ablator = mat('entry-ablator', '343536', 0.61, 0.16)
+boarding = mat('boarding-strip', 'FFE0B6', 0.4, emit=1)
+beacon = mat('ramp-beacon', 'FF9A2E', 0.4, emit=1)
+ink = mat('mineral-transfer', 'A0A49F', 0.53, 0.04)
+seal = mat('shadow-seal', '101316', 0.60, 0.02)
+glass = cabin.glass
+optic = mat('survey-optic', '283239', 0.18, 0.38)
+hot = mat('drive-slit', '69D9FF', 0.34, 0.08, 0, 1.3)
+ion = mat('ion-liner', '248BDC', 0.38, 0.12, 0, 0.7)
+thermal = mat('radiator-core', '7A371C', 0.71, 0.15, 0, 0.7)
+nav_green = mat('position-starboard', '53C99D', 0.24, 0.08, emit=1.5)
+nav_red = mat('position-port', 'CA5341', 0.24, 0.08, emit=1.5)
+lamp = cabin.cold
+warm = cabin.warm
+
+
+def box(n, c, size, m, bev=0.02):
+    x, y, z = size
+    vs = [(a * x / 2, b * y / 2, d * z / 2) for d in (-1, 1) for b in (-1, 1) for a in (-1, 1)]
+    o = mesh(n, vs, [(0, 2, 3, 1), (4, 5, 7, 6), (0, 1, 5, 4), (1, 3, 7, 5), (3, 2, 6, 7), (2, 0, 4, 6)], m, bev)
+    o.location = c
+    return o
+
+
+def rod(n, a, b, r, m, verts=12, r2=None):
+    a, b = Vector(a), Vector(b)
+    v = b - a
+    bpy.ops.mesh.primitive_cone_add(
+        vertices=verts, radius1=r, radius2=r if r2 is None else r2, depth=v.length, location=(a + b) * 0.5
+    )
+    o = bpy.context.object
+    o.name = n
+    o.rotation_euler = v.to_track_quat('Z', 'Y').to_euler()
+    o.data.materials.append(m)
+    o['isobath'] = section
+    for p in o.data.polygons:
+        p.use_smooth = len(p.vertices) == 4
+    return o
+
+
+def line(n, coords, rad, m, cyclic=False):
+    c = bpy.data.curves.new(n, 'CURVE')
+    c.dimensions = '3D'
+    c.resolution_u = 1
+    c.bevel_depth = rad
+    c.bevel_resolution = 1
+    sp = c.splines.new('POLY')
+    sp.points.add(len(coords) - 1)
+    for p, co in zip(sp.points, coords):
+        p.co = (*co, 1)
+    sp.use_cyclic_u = cyclic
+    o = bpy.data.objects.new(n, c)
+    sc.collection.objects.link(o)
+    o.data.materials.append(m)
+    o['isobath'] = section
+    return o
+
+
+def ell(n, c, d, m):
+    bpy.ops.mesh.primitive_uv_sphere_add(segments=16, ring_count=10, location=c)
+    o = bpy.context.object
+    o.name = n
+    o.scale = d
+    o.data.materials.append(m)
+    o['isobath'] = section
+    for f in o.data.polygons:
+        f.use_smooth = True
+    return o
+
+
+def emboss_access_plate():
+    # One 1.28 x 0.64 m emboss master. Differentiate the metric height field
+    # offline so the 6 mm gasket and recessed quarter-turn heads mip normally.
+    width, height = 768, 384
+    y, x = np.mgrid[:height, :width]
+    x = (x + 0.5) * 1.28 / width - 0.64
+    y = (y + 0.5) * 0.64 / height - 0.32
+    border = np.minimum(0.615 - abs(x), 0.293 - abs(y))
+    border = np.minimum(border, (0.837 - abs(x) - abs(y)) * 0.7071)
+    h = -0.0025 * np.exp(-((border / 0.0035) ** 2))
+    for sx in (-0.537, 0, 0.537):
+        for sy in (-0.225, 0.225):
+            d = np.hypot(x - sx, y - sy)
+            h -= 0.0028 * np.exp(-(((d - 0.016) / 0.003) ** 2))
+            h -= 0.0022 * np.exp(-(((y - sy + (x - sx) * 0.35) / 0.0025) ** 2)) * np.clip((0.012 - d) / 0.004, 0, 1)
+    for sx in (-0.10, -0.071, -0.042, -0.013, 0.016, 0.045, 0.074, 0.103):
+        d = np.hypot(x - sx, np.maximum(abs(y) - 0.048, 0))
+        h -= 0.007 * np.clip((0.0075 - d) / 0.004, 0, 1)
+    dv, du = np.gradient(h, 0.64 / height, 1.28 / width)
+    normal = np.stack((-du, -dv, np.ones_like(h)), axis=2)
+    normal /= np.linalg.norm(normal, axis=2, keepdims=True)
+    pixels = np.ones((height, width, 4), dtype=np.float32)
+    pixels[:, :, :3] = normal * 0.5 + 0.5
+    image = bpy.data.images.new('HX inspection cover tangent normals', width, height, alpha=False)
+    image.colorspace_settings.name = 'Non-Color'
+    image.pixels.foreach_set(pixels.ravel())
+    image.pack()
+    m = mat('service-graphite', '46494A', 0.39, 0.38)
+    nodes = m.node_tree.nodes
+    tex = nodes.new('ShaderNodeTexImage')
+    tex.image = image
+    uv = nodes.new('ShaderNodeUVMap')
+    uv.uv_map = 'Metric'
+    m.node_tree.links.new(uv.outputs['UV'], tex.inputs['Vector'])
+    decode = nodes.new('ShaderNodeNormalMap')
+    decode.uv_map = 'Metric'
+    m.node_tree.links.new(tex.outputs['Color'], decode.inputs['Color'])
+    m.node_tree.links.new(decode.outputs['Normal'], nodes.get('Principled BSDF').inputs['Normal'])
+    return m
+
+
+access = emboss_access_plate()
+marking = mat('service-ink', 'A5ABA9', 0.61, 0.14)
+ochre = mat('safety-ochre', 'DE8438', 0.46, 0.12)
+
+
+def plate_basis(right, up, outward):
+    right = Vector(right).normalized()
+    up = Vector(up) - right * Vector(up).dot(right)
+    up.normalize()
+    normal = right.cross(up)
+    return right, up, normal if normal.dot(Vector(outward)) >= 0 else -normal
+
+
+def cover(center, right, up, outward, scale=1):
+    right, up, n = plate_basis(right, up, outward)
+    c = Vector(center)
+    rim = [
+        (-0.55, -0.32),
+        (0.55, -0.32),
+        (0.64, -0.23),
+        (0.64, 0.23),
+        (0.55, 0.32),
+        (-0.55, 0.32),
+        (-0.64, 0.23),
+        (-0.64, -0.23),
+    ]
+    ps = [c + (right * x + up * y) * scale for x, y in rim]
+    if right.cross(up).dot(n) < 0:
+        rim.reverse()
+        ps.reverse()
+    slab('Flush octagonal inspection cover', ps, [v - n * 0.032 for v in ps], carbon, 0.012)
+    o = mesh('Embossed inspection face', [v + n * 0.0025 for v in ps], [tuple(range(8))], access)
+    uv = o.data.uv_layers.new(name='Metric')
+    for loop in o.data.loops:
+        x, y = rim[loop.vertex_index]
+        uv.data[loop.index].uv = (x / 1.28 + 0.5, y / 0.64 + 0.5)
+
+
+def stencil(body, pos, right, up, outward, size, pigment=None, weight=0):
+    right, up, n = plate_basis(right, up, outward)
+    font = bpy.data.curves.new('Transfer', 'FONT')
+    font.body = body
+    font.size = size
+    font.offset = size * weight
+    font.resolution_u = 3
+    font.space_character = 1.08
+    ob = bpy.data.objects.new('Service transfer', font)
+    sc.collection.objects.link(ob)
+    data = bpy.data.meshes.new_from_object(ob.evaluated_get(bpy.context.evaluated_depsgraph_get()))
+    bpy.data.objects.remove(ob, do_unlink=True)
+    data.transform(Matrix.Translation(Vector(pos)) @ Matrix((right, up, right.cross(up))).transposed().to_4x4())
+    if right.cross(up).dot(n) < 0:
+        data.flip_normals()
+    ob = bpy.data.objects.new('Painted ' + body, data)
+    sc.collection.objects.link(ob)
+    ob['isobath'] = section
+    data.materials.append(pigment or marking)
+    return ob
+
+
+# Station / canopy shoulder / inner chine / outer chine / roof / sail / outer lip / keel.
+# The first two stations are the prow: forward of the radome joint the section
+# closes to the sensor head while the keel rakes up to meet it.
+stations = [
+    (-20.75, 0.07, 0.13, 0.20, -0.10, -0.14, -0.24, -0.48),
+    (-20.0, 0.27, 0.45, 0.58, 0.10, 0.04, -0.19, -0.92),
+    (-19.1, 0.55, 0.88, 1.12, 0.29, 0.20, -0.14, -1.34),
+    (-17.7, 1.10, 1.60, 2.08, 0.50, 0.26, -0.20, -1.66),
+    (-15, 1.88, 2.58, 3.32, 0.94, 0.12, -0.39, -1.47),
+    (-12.7, 2.07, 2.92, 4.38, 1.35, 0.20, -0.25, -1.06),
+    (-10.75, 2.27, 3.30, 5.13, 2.70, 0.56, -0.11, -1.02),
+    (-9.95, 2.36, 3.53, 5.45, 3.57, 0.70, -0.06, -1.08),
+    (-7.15, 2.47, 3.88, 6.42, 4.12, 0.79, -0.08, -1.16),
+    (-4.2, 3.06, 4.39, 8.05, 3.68, 1.06, -0.06, -1.26),
+    (-2.8, 3.61, 4.77, 8.74, 3.57, 1.20, -0.03, -1.30),
+    (1.8, 3.72, 5.38, 9.92, 3.57, 1.65, 0.16, -1.32),
+    (5.0, 3.70, 5.67, 10.36, 3.43, 2.06, 0.22, -1.32),
+    (8.5, 3.39, 5.85, 9.43, 3.36, 2.62, 0.31, -1.29),
+    (12.2, 3.26, 5.93, 9.09, 3.14, 3.18, 0.39, -1.18),
+    (15.5, 3.17, 5.84, 8.87, 3.13, 3.55, 0.40, -1.09),
+    (16.5, 3.13, 5.80, 8.73, 3.03, 3.59, 0.41, -1.02),
+]
+
+
+NOSE_TIP = stations[0][0]
+NOSE_JOINT = -19.1          # radome joint
+ROOF_GLASS_AFT = -6.10      # the roof is glazed from the windscreen back to here
+ROOF_BOW = -8.48            # ring frame over the pilot, carries the overhead bridge
+
+
+# Canopy. The glazing is laid out on a sheared grid (eta, u): `eta` is the
+# longitudinal row label and Y(eta, u) the real station, so the windscreen toe
+# sweeps aft from the centreline and every post rakes with the windscreen.
+CANOPY_TOE = -14.0          # windscreen toe, on the centreline
+CANOPY_POST = -8.95         # forward post, where it meets the rail
+CANOPY_HOOP = ROOF_GLASS_AFT  # ring frame behind the pilot: end of the roof glass
+CANOPY_AFT = -4.95          # aft edge of the side glazing, at the rail
+CANOPY_SPINE = CANOPY_POST - 0.11               # forward tip of the dorsal spine
+CANOPY_CROWN = (-7.0, 4.12)
+
+
+def _unit(t):
+    return max(0.0, min(1.0, t))
+
+
+def _ease(t):
+    t = _unit(t)
+    return t * t * (3 - 2 * t)
+
+
+def _hermite(y, y0, v0, m0, y1, v1, m1):
+    span = y1 - y0
+    t = (y - y0) / span
+    return ((2 * t ** 3 - 3 * t * t + 1) * v0 + (t ** 3 - 2 * t * t + t) * span * m0
+            + (3 * t * t - 2 * t ** 3) * v1 + (t ** 3 - t * t) * span * m1)
+
+
+def _pl(u, pts):
+    if u <= pts[0][0]:
+        return pts[0][1]
+    for (a, va), (b, vb) in zip(pts, pts[1:]):
+        if u <= b:
+            return va + (vb - va) * (u - a) / (b - a)
+    return pts[-1][1]
+
+
+def canopy_weight(y):
+    """1 over the glazed arch, 0 where the section is the plain hull."""
+    return _ease((y - CANOPY_TOE) / 2.4) * _ease((-4.4 - y) / 1.9)
+
+
+# Half-breadth of the canopy rail (knuckle 2): one fair line from the foredeck
+# crease to the cabin shoulder, so the roof pane is a blade widening aft.
+_RAIL = [(-17.7, 1.10), (-15.0, 1.40), (-12.7, 1.60), (-10.0, 1.82), (-7.15, 2.05), (-6.1, 2.24), (-4.2, 3.06)]
+
+
+def rail_half_breadth(y, a):
+    if not _RAIL[0][0] < y < _RAIL[-1][0]:
+        return a
+    secant = [(vb - va) / (b - a_) for (a_, va), (b, vb) in zip(_RAIL, _RAIL[1:])]
+    slope = [0.30] + [(p + q) / 2 for p, q in zip(secant, secant[1:])] + [0.39]
+    for i, ((y0, v0), (y1, v1)) in enumerate(zip(_RAIL, _RAIL[1:])):
+        if y <= y1:
+            return _hermite(y, y0, v0, slope[i], y1, v1, slope[i + 1])
+    return a
+
+
+def roof_height(y, h):
+    """Centreline profile: the windscreen fairs out of the foredeck and rolls over the crown."""
+    y0, y1 = CANOPY_TOE - 0.4, -4.2
+    if not y0 < y < y1:
+        return h
+    yc, hc = CANOPY_CROWN
+    if y <= yc:
+        return _hermite(y, y0, interp(y0)[3], 0.178, yc, hc, 0.0)
+    return _hermite(y, yc, hc, 0.0, y1, 3.68, -0.079)
+
+
+CANOPY_RAKE = 0.65          # posts lean aft by this much per metre of height
+
+
+def Y(eta, u):
+    """Station of grid row `eta` at arch parameter u."""
+    u = abs(u)
+    if u <= 0 or not -15.6 < eta < -2.9:
+        return eta
+    y = eta + (_pl(u, [(0, 0), (2, 0.50), (3.3, 0.85), (3.8, 0.90), (4.6, 0)])
+               * _unit((eta + 15.6) / 1.6) * _unit((-12.4 - eta) / 1.6))
+    k = (CANOPY_RAKE * _pl(u, [(2, 0), (2.02, 1), (3.8, 1), (4.6, 0)])
+         * _unit((eta + 13.0) / 3.4) * _unit((-2.9 - eta) / 2.05))
+    if k > 0:
+        # Rows below the rail lean with the windscreen: straight posts in side view.
+        rail, base = ring(eta)[2].z, y
+        for _ in range(6):
+            y = base - k * max(0.0, rail - _knuckle_point(y, u).z)
+    return y
+
+
+def _knuckle_point(y, u):
+    r = ring(y)
+    i = min(int(u), len(r) - 2)
+    return r[i].lerp(r[i + 1], u - i)
+
+
+# The stations are joined by straight runs, so the plan form has a knuckle at
+# each one. Everywhere else a mesh row lies on the knuckle; at the forward
+# canopy post the rows are raked across it, and the knuckle would show as a row
+# of teeth on the flank. This one is faired into a curve instead.
+FAIRED_STATION, FAIR_REACH = -9.95, 0.5
+
+
+def interp(y):
+    t = (y - FAIRED_STATION + FAIR_REACH) / (2 * FAIR_REACH)
+    if 0 < t < 1:
+        a, b = _interp(FAIRED_STATION - FAIR_REACH), _interp(FAIRED_STATION + FAIR_REACH)
+        return tuple(p * (1 - t) ** 2 + q * 2 * t * (1 - t) + r * t * t for p, q, r in zip(a, _interp(FAIRED_STATION), b))
+    return _interp(y)
+
+
+def _interp(y):
+    if y <= stations[0][0]:
+        return stations[0][1:]
+    for a, b in zip(stations, stations[1:]):
+        if y <= b[0] + 1e-8:
+            t = (y - a[0]) / (b[0] - a[0])
+            return tuple(v + (w - v) * t for v, w in zip(a[1:], b[1:]))
+    return stations[-1][1:]
+
+
+def blend(a, b, t):
+    return a + (b - a) * t
+
+
+# Knuckles lofted in common stations. Aft cut line changes longitudinal position across the span.
+@lru_cache(maxsize=1 << 17)
+def ring(y):
+    a0, b, w, h0, k, e, d = interp(y)
+    c = canopy_weight(y)
+    a = rail_half_breadth(y, a0)        # the flanks keep the original shoulder a0
+    h = roof_height(y, h0)
+    f = max(0, (y - 8.5) / 8) ** 1.62
+    fore = max(0, min(1, (-12.7 - y) / 4.2))
+    # The knuckle offsets are fixed heights; in the prow they shrink with the section.
+    m = 1.0 if y >= NOSE_JOINT else 0.2 + 0.8 * (y - NOSE_TIP) / (NOSE_JOINT - NOSE_TIP)
+    lip = max(0.19, h0 * 0.63 + 0.54 * f) if y >= NOSE_JOINT else h0 - 0.10 * m
+    waist = a0 + (b - a0) * 0.53
+    c3 = _ease((y - CANOPY_TOE) / 2.4) * _ease((-4.3 - y) / 0.6)
+    if c3 > 0:
+        # Under the canopy the waist knuckle slides down the flank to the sill
+        # of the glazing, so each side light is one ruled pane from rail to
+        # sill and the posts on it are straight. The flank itself is unchanged.
+        low = lip + (min(lip, _sill_height(y) + 0.12) - lip) * c3
+        waist += (b - waist) * (lip - low) / max(0.05, lip - (k - 0.49 * m))
+        lip = low
+    return [
+        Vector((x, y + dy * f, z))
+        for x, z, dy in [
+            (0, h + 0.095 * m, -0.60),
+            (a * (0.66 - 0.11 * c), h + (0.034 + 0.02 * c) * m, -0.60),
+            (a, h - (0.13 + 0.42 * c) * m, -0.60),
+            (waist, lip, 0.28),
+            (b, k - 0.49 * m, 0.36),
+            (b + (w - b) * 0.42, k, 1.08),
+            (b + (w - b) * 0.70, blend(k, e, 0.43), 0.98),
+            (w - 0.19 * f, e + 0.32 * m, 0.45),
+            (w - 0.43 - 0.20 * f if w > 1.12 else w * 0.616, e - (0.18 + fore * 0.64) * m, 1.0),
+            (w * 0.86 - 0.17 * f, blend(d, e, 0.47 - fore * 0.15), 1.85 - 0.79 * f),
+            (min(a0 + 0.28 * m, w * 0.80), d + 0.10 * m, 0.52),
+            (0, d, -0.6),
+        ]
+    ]
+
+
+def edge_limits(r, k, y=None):
+    width = 0.065 if k in (3, 5, 7) else 0.045
+    lim = tuple(min(0.20, width / max(0.01, (r[k] - r[i]).length)) for i in (k - 1, k + 1))
+    if y is not None and k in (1, 3):
+        # Over the canopy the crown and the waist are broad rolls, not creases:
+        # the roof pane and each side pane are single curved lights.
+        # Forward of the post the waist rolls too, through the quarter lights.
+        c = canopy_weight(y) * (1 if k == 1 else _ease((-9.9 - y) / 0.7))
+        if c > 0:
+            lim = tuple(blend(v, wide, c) for v, wide in zip(lim, (0.5, 0.5) if k == 1 else (0.35, 0.12)))
+    return lim
+
+
+def P(s, y, u):
+    r = ring(y)
+    i = min(int(u), len(r) - 2)
+    v = r[i].lerp(r[i + 1], u - i)
+    k = round(u)
+    if 0 < k < len(r) - 1:
+        left, right = edge_limits(r, k, y)
+        step = u - k
+        if -left < step < right:
+            t = (step + left) / (left + right)
+            l = r[k].lerp(r[k - 1], left)
+            h = r[k].lerp(r[k + 1], right)
+            v = l * (1 - t) ** 2 + r[k] * (2 * t * (1 - t)) + h * t * t
+    v.x *= s
+    return v
+
+
+ys = sorted(
+    set(
+        [r[0] for r in stations]
+        + [-18.0, -13.65, -11.65, -8.70, -6.10, -4.50, 15.15, -3.45, -0.72, 3.32, 6.83, 10.38, 13.83]
+        + [-15.6, CANOPY_TOE, -12.4, -10.4, CANOPY_POST, CANOPY_HOOP, CANOPY_AFT, -2.9]
+    )
+)
+
+
+def Q(s, eta, u):
+    return P(s, Y(eta, u), u)
+
+
+def Qs(eta, us):
+    """Skin point on the canopy grid; a negative arch parameter is the port side."""
+    return P(1 if us >= 0 else -1, Y(eta, abs(us)), abs(us))
+
+
+# Lower edge of the glazing. Aft of the forward post it is the flight deck's
+# sill (expedition_trim.cockpit_liner); forward of it the glass drops to the
+# dash side shelves (cockpit_shell.nose_shelves): the landing sight lines.
+def _sill_height(y):
+    return _pl(y, [(-9.95, 1.72), (-8.50, 1.84), (-6.60, 1.90), (-4.88, 2.10)]) - 0.04
+
+
+def _chin_height(y):
+    return 0.75 - 0.22 * _unit((y + 9.35) / -3.3)
+
+
+def _u_at(eta, height, lo, hi):
+    for _ in range(36):
+        mid = (lo + hi) / 2
+        v = Q(1, eta, mid)
+        if v.z > height(v.y):
+            lo = mid
+        else:
+            hi = mid
+    return (lo + hi) / 2
+
+
+@lru_cache(maxsize=4096)
+def chin_u(eta):
+    return _u_at(min(max(eta, CANOPY_TOE), CANOPY_AFT), _chin_height, 3.16, 3.95)
+
+
+@lru_cache(maxsize=4096)
+def sill_u(eta):
+    e = min(max(eta, CANOPY_TOE), CANOPY_AFT)
+    return min(_u_at(e, _sill_height, 3.03, 3.90), chin_u(eta) - 0.10)
+
+
+def base_material(j, y, zone=0):
+    """Skin material of ribbon j in grid row y. Ribbon 3 is cut along the sill
+    and the chin: zone 0 above the sill, 1 between sill and chin, 2 below."""
+    if y < NOSE_JOINT:
+        return tile                  # instrument radome
+    if CANOPY_TOE <= y < CANOPY_AFT and j < 4:
+        if j < 2:
+            if y < CANOPY_HOOP:
+                return glass
+        elif j == 2 or zone == 0 or (zone == 1 and y < CANOPY_POST):
+            return glass
+    if CANOPY_AFT <= y < 5 and j in (2, 3):
+        return tile
+    return [main, main, main, graph, carbon, graph, main, tile, tile, tile, tile][j]
+
+
+# Butt joints of the skin: station, and the bands they cross. Long plates run
+# with the airflow and their ends are staggered from one band to the next.
+FLANK = (-13.46, -10.06, -6.36, -2.16, 2.24, 6.84, 10.64, 13.34)   # carried on by ventral.py
+JOINTS = [(NOSE_JOINT, (0, 10)), (-18, (0, 7)), (-14.75, (0, 7)), (-10.4, (4, 7)), (-6.1, (4, 7)),
+          (-3.3, (5, 7)), (-0.72, (2, 7)), (2.1, (5, 7)), (5.0, (2, 7)), (7.7, (5, 7)),
+          (10.38, (2, 7)), (12.9, (4, 7)), (15.5, (3, 7))] + [(y, (7, 9)) for y in FLANK]
+
+
+for s in [-1, 1]:
+    # Sample the original station loft without moving its hard chines. Each
+    # large ribbon ends at a metric tangent line. A separate three-segment
+    # chamfer carries the highlight across the crease, independently of beam.
+    rows = sorted(
+        set(
+            ys
+            + [y for y, _ in JOINTS]
+            + [
+                a + (b - a) * i / ceil((b - a) / 0.18)
+                for a, b in zip(ys, ys[1:])
+                for i in range(1, ceil((b - a) / 0.18))
+            ]
+        )
+    )
+    palette = [main, graph, carbon, tile, glass]
+    for j in range(11):
+        for chamfer in [False, True] if j else [False]:
+            vs, fs, ids = [], [], []
+            cols = (10 if j in (1, 3) else 4) if chamfer else 19
+            for y in rows:
+                yk = Y(y, j)
+                left, right = edge_limits(ring(yk), j, yk) if j else (0, 0)
+                yn = Y(y, j + 1)
+                end = edge_limits(ring(yn), j + 1, yn)[0] if j < 10 else 0
+                lo, hi = (j - left, j + right) if chamfer else (j + right, j + 1 - end)
+                us = [blend(lo, hi, k / (cols - 1)) for k in range(cols)]
+                if j == 3 and not chamfer:
+                    # Two columns of the flank follow the sill and the chin of the glazing.
+                    g = _unit(1 + (y - CANOPY_TOE) / 0.72) * _unit(1 - (y - CANOPY_AFT) / 0.72)
+                    ua = blend(us[2], sill_u(y), g)
+                    ub = blend(us[10], chin_u(y), g)
+                    us = ([blend(lo, ua, k / 2) for k in range(2)] + [blend(ua, ub, k / 8) for k in range(8)]
+                          + [blend(ub, hi, k / 8) for k in range(9)])
+                vs.extend(Q(s, y, u) for u in us)
+            for i, (a, b) in enumerate(zip(rows, rows[1:])):
+                if j == 10 and a >= 15.15 and not chamfer:
+                    continue
+                for c in range(cols - 1):
+                    k = i * cols + c
+                    q = (k, k + 1, k + 1 + cols, k + cols)
+                    fs.append(q if s > 0 else q[::-1])
+                    m = base_material(j, (a + b) * 0.5, 0 if chamfer or c < 2 else 1 if c < 10 else 2)
+                    ids.append(palette.index(m if m == glass else tile))     # dorsal.py and ventral.py clad the rest
+            o = mesh('Rolled chine edge' if chamfer else 'Tensioned skin plate', vs, fs, main, smooth=True)
+            for m in palette[1:]:
+                o.data.materials.append(m)
+            o.data.polygons.foreach_set('material_index', ids)
+            ends = [y for y, (lo, hi) in JOINTS if lo <= j < hi]
+            tone(o, lambda f: (j, sum(e <= rows[min(f.vertices) // cols] + 1e-6 for e in ends), s))
+
+    # Air-data probe on the radome. The skin over this shell is in dorsal.py.
+    probe = P(s, -19.55, 1.55)
+    rod('Air data probe root', probe + Vector((0, 0.06, -0.012)), probe + Vector((s * 0.012, -0.10, 0.012)), 0.024, ti, 20, 0.016)
+    rod('Air data probe', probe + Vector((s * 0.012, -0.10, 0.012)), probe + Vector((s * 0.06, -0.74, 0.034)), 0.013, ti, 16, 0.005)
+
+# ---------------------------------------------------------------------------
+# Canopy structure. Every member lies on a line of the canopy grid, so one
+# description serves the outer fairings here and the inner frames in
+# cockpit_shell: `long` members run along the ship at an arch parameter
+# (rails, sill, chin, spine), `cross` members run round the arch on one row
+# (toe, posts, hoop). Offsets across a member are metres over the skin.
+def canopy_normal(eta, us):
+    """Unit outward normal of the skin at a grid point."""
+    e = 2e-3
+    du = Qs(eta, us + e) - Qs(eta, us - e)
+    dv = Qs(eta + e, us) - Qs(eta - e, us)
+    n = du.cross(dv).normalized()
+    p = Qs(eta, us)
+    return n if n.dot(p - Vector((0, p.y, 1.6))) > 0 else -n
+
+
+def canopy_metric(eta, us, kind):
+    """Metres of skin, square to the member, per unit of its cross parameter."""
+    e = 0.06
+    du = (Qs(eta, us + e) - Qs(eta, us - e)) / (2 * e)
+    dv = (Qs(eta + e, us) - Qs(eta - e, us)) / (2 * e)
+    across, along = (du, dv) if kind == 'long' else (dv, du)
+    along.normalize()
+    return max(0.05, (across - along * across.dot(along)).length)
+
+
+def _canopy_point(eta, us, kind, a, side_metric):
+    if not a:
+        return Qs(eta, us)
+    if kind == 'long':
+        # Ribbons either side of a knuckle have different widths: measure each on its own side.
+        e = 0.07 if a > 0 else -0.07
+        m = (Qs(eta, us + 2 * e) - Qs(eta, us + e)).length / abs(e)
+        m *= side_metric
+        return Qs(eta, us + a / max(0.05, m))
+    return Qs(eta + a / side_metric, us)
+
+
+def _oriented(verts, faces, refs):
+    """Wind every face away from its reference point, by majority over the part."""
+    score = 0.0
+    for f, ref in zip(faces, refs):
+        pts = [Vector(verts[i]) for i in f]
+        n = (pts[1] - pts[0]).cross(pts[2] - pts[0])
+        score += n.dot(sum(pts, Vector()) / len(pts) - Vector(ref))
+    return faces if score >= 0 else [f[::-1] for f in faces]
+
+
+def canopy_sweep(path, kind, profile, inward=False, xf=None, scale=None, closed=False, caps=True):
+    """Sweep `profile` [(across m, depth m)] along `path` [(eta, us)].
+    Returns (verts, faces) wound outward in the space `xf` maps design points to."""
+    xf = xf or (lambda v: (v.x, v.y, v.z))
+    verts, axis = [], []
+    n = len(profile)
+    top = max(d for _, d in profile)
+    for i, (eta, us) in enumerate(path):
+        nrm = canopy_normal(eta, us) * (-1 if inward else 1)
+        ka, kd = scale(i / (len(path) - 1)) if scale else (1, 1)
+        m = canopy_metric(eta, us, kind)
+        if kind == 'long':
+            # ratio between the square metric and the raw one, applied to each side's own width
+            e = 0.06
+            raw = ((Qs(eta, us + e) - Qs(eta, us - e)) / (2 * e)).length
+            m = m / max(0.05, raw)
+        for a, d in profile:
+            verts.append(xf(_canopy_point(eta, us, kind, a * ka, m) + nrm * (d * kd)))
+        axis.append(xf(Qs(eta, us) + nrm * (top * kd * 0.4)))
+    faces, refs = [], []
+    span = n if closed else n - 1
+    for i in range(len(path) - 1):
+        for j in range(span):
+            k = (j + 1) % n
+            faces.append((i * n + j, i * n + k, (i + 1) * n + k, (i + 1) * n + j))
+            refs.append(tuple((Vector(axis[i]) + Vector(axis[i + 1])) / 2))
+    faces = _oriented(verts, faces, refs)
+    if caps:
+        last = len(path) - 1
+        for i, other in ((0, 1), (last, last - 1)):
+            cap = tuple(range(i * n, i * n + n))
+            faces += _oriented(verts, [cap], [axis[other]])
+    return verts, faces
+
+
+def canopy_pad(eta, us, half_eta, half_u, depth, inward=False, xf=None, chamfer=0.008, n=3):
+    """Node fitting: a chamfered plate over the skin where members meet.
+    Returns (verts, faces, bolts) with bolts as (point, direction) in xf space."""
+    xf = xf or (lambda v: (v.x, v.y, v.z))
+    nrm = canopy_normal(eta, us) * (-1 if inward else 1)
+    me, mu = canopy_metric(eta, us, 'cross'), canopy_metric(eta, us, 'long')
+
+    def pt(fe, fu, inset, d):
+        return xf(Qs(eta + fe * (half_eta - inset) / me, us + fu * (half_u - inset) / mu) + nrm * d)
+
+    verts = [pt(-1 + 2 * i / n, -1 + 2 * j / n, chamfer, depth) for i in range(n + 1) for j in range(n + 1)]
+    faces = [(i * (n + 1) + j, i * (n + 1) + j + 1, (i + 1) * (n + 1) + j + 1, (i + 1) * (n + 1) + j)
+             for i in range(n) for j in range(n)]
+    rim = ([(0, j) for j in range(n)] + [(i, n) for i in range(n)]
+           + [(n, j) for j in range(n, 0, -1)] + [(i, 0) for i in range(n, 0, -1)])
+    loops = [[i * (n + 1) + j for i, j in rim]]
+    for inset, d in ((0, depth - chamfer), (0, 0.0015)):
+        loops.append(list(range(len(verts), len(verts) + len(rim))))
+        verts += [pt(-1 + 2 * i / n, -1 + 2 * j / n, inset, d) for i, j in rim]
+    for a, b in zip(loops, loops[1:]):
+        faces += [(a[k], a[(k + 1) % len(rim)], b[(k + 1) % len(rim)], b[k]) for k in range(len(rim))]
+    ref = xf(Qs(eta, us) + nrm * (depth * 0.3))
+    faces = _oriented(verts, faces, [ref] * len(faces))
+    d = Vector(xf(Qs(eta, us) + nrm)) - Vector(xf(Qs(eta, us)))
+    bolts = [(pt(fe, fu, chamfer + 0.016, depth), tuple(d)) for fe in (-1, 1) for fu in (-1, 1)]
+    return verts, faces, bolts
+
+
+def _steps(a, b, step):
+    n = max(1, round(abs(b - a) / step))
+    return [a + (b - a) * i / n for i in range(n + 1)]
+
+
+def _shift(eta, us, kind, metres):
+    """Move a grid point `metres` across a member of this kind."""
+    if kind == 'long':
+        return eta, us + metres / canopy_metric(eta, us, 'long')
+    return eta + metres / canopy_metric(eta, us, 'cross'), us
+
+
+def canopy_members(inside):
+    """Members of the starboard half and the centreline: name -> (kind, path, mirrored).
+    Inside, the edge members sit on the glass side of their edge so the liner can meet them."""
+    toe_u, post_u = chin_u(CANOPY_TOE), chin_u(CANOPY_POST)
+    off = (lambda m: m) if inside else (lambda m: 0.0)
+
+    def long(etas, u, metres=0.0):
+        return [_shift(e, u(e) if callable(u) else u, 'long', metres) for e in etas]
+
+    def cross(eta, us, metres=0.0):
+        return [_shift(eta, u, 'cross', metres) for u in us]
+
+    members = {
+        'rail': ('long', long(_steps(CANOPY_TOE, CANOPY_AFT, 0.20), 2.0), True),
+        'sill': ('long', long(_steps(CANOPY_POST, CANOPY_AFT, 0.20), sill_u, off(-0.095)), True),
+        'chin': ('long', long(_steps(CANOPY_TOE, CANOPY_POST, 0.20), chin_u, off(-0.040)), True),
+        'spine': ('long', long(_steps(CANOPY_SPINE, CANOPY_HOOP, 0.18), 0.0), False),
+        'toe': ('cross', cross(CANOPY_TOE, _steps(-toe_u, toe_u, 0.06), off(0.035)), False),
+        'post': ('cross', cross(CANOPY_POST, _steps(2.0, post_u, 0.06)), True),
+        'bpost': ('cross', cross(CANOPY_HOOP, _steps(2.0, sill_u(CANOPY_HOOP), 0.06)), True),
+        'aft': ('cross', cross(CANOPY_AFT, _steps(2.0, sill_u(CANOPY_AFT), 0.06), off(-0.035)), True),
+        'hoop': ('cross', cross(CANOPY_HOOP, _steps(-2.0, 2.0, 0.06), off(0.025)), False),
+    }
+    return members
+
+
+def canopy_nodes():
+    """Joints of the starboard half and the centreline: (eta, us, mirrored, members meeting)."""
+    return [
+        (CANOPY_TOE, 2.0, True, ('toe', 'rail')),
+        (CANOPY_TOE, chin_u(CANOPY_TOE), True, ('toe', 'chin')),
+        (CANOPY_POST, 2.0, True, ('post', 'rail')),
+        (CANOPY_POST, sill_u(CANOPY_POST), True, ('post', 'sill')),
+        (CANOPY_POST, chin_u(CANOPY_POST), True, ('post', 'chin')),
+        (CANOPY_HOOP, 2.0, True, ('hoop', 'rail')),
+        (CANOPY_HOOP, sill_u(CANOPY_HOOP), True, ('bpost', 'sill')),
+        (CANOPY_AFT, 2.0, True, ('aft', 'rail')),
+        (CANOPY_AFT, sill_u(CANOPY_AFT), True, ('aft', 'sill')),
+        (CANOPY_HOOP, 0.0, False, ('hoop', 'spine')),
+    ]
+
+
+def _mirror_path(path):
+    return [(eta, -us) for eta, us in path]
+
+
+def _spine_taper(t):
+    k = 0.30 + 0.70 * _ease(t / 0.28)       # the tip is at t = 0
+    return k, 0.6 + 0.4 * _ease(t / 0.28)
+
+
+def _sharpen(o, degrees=28):
+    import bmesh
+    bm = bmesh.new()
+    bm.from_mesh(o.data)
+    limit = radians(degrees)
+    for e in bm.edges:
+        e.smooth = len(e.link_faces) == 2 and e.calc_face_angle(0.0) < limit
+    bm.to_mesh(o.data)
+    bm.free()
+    return o
+
+
+# Outer fairings: a low capping strip over each joint line of the glazing, on a
+# dark bonding band, and a flush plate at every node.
+CAP_HALF = {'rail': 0.066, 'sill': 0.040, 'chin': 0.040, 'spine': 0.085, 'toe': 0.055, 'post': 0.040,
+            'bpost': 0.040, 'aft': 0.055, 'hoop': 0.060}
+
+
+def _outer_canopy():
+    members = canopy_members(False)
+    for name, (kind, path, mirrored) in members.items():
+        w = CAP_HALF[name]
+        cap = [(-w, 0.002), (-w + 0.006, 0.011), (-w + 0.020, 0.017), (w - 0.020, 0.017), (w - 0.006, 0.011), (w, 0.002)]
+        band = [(-w - 0.022, 0.0025), (w + 0.022, 0.0025), (w + 0.022, 0.0005), (-w - 0.022, 0.0005)]
+        scale = _spine_taper if name == 'spine' else None
+        for run in ([path, _mirror_path(path)] if mirrored else [path]):
+            vs, fs = canopy_sweep(run, kind, cap, scale=scale)
+            _sharpen(mesh('Canopy capping ' + name, vs, fs, graph, smooth=True))
+            vs, fs = canopy_sweep(run, kind, band, scale=scale, closed=True)
+            mesh('Canopy bonding band ' + name, vs, fs, seal)
+    for eta, us, mirrored, (cross, long) in canopy_nodes():
+        for sign in ((1, -1) if mirrored else (1,)):
+            vs, fs, bolts = canopy_pad(eta, us * sign, CAP_HALF[cross] + 0.022, CAP_HALF[long] + 0.022, 0.022,
+                                       chamfer=0.007)
+            _sharpen(mesh('Canopy node plate', vs, fs, graph, smooth=True))
+            for p, d in bolts:
+                p, d = Vector(p), Vector(d).normalized()
+                rod('Canopy node fastener', p - d * 0.004, p + d * 0.0016, 0.0085, ti, 10)
+
+
+_outer_canopy()
+
+
+# Close the near bow exactly on the rolled lip. The nose points toward -Y here.
+nose_y = stations[0][0]
+rim_parameters = [0]
+for k in range(1, 11):
+    left, right = edge_limits(ring(nose_y), k)
+    rim_parameters.extend(k - left + (left + right) * i / 3 for i in range(4))
+rim_parameters.append(11)
+nose_half = [P(1, nose_y, u) for u in rim_parameters]
+nose_rim = nose_half + [Vector((-v.x, v.y, v.z)) for v in nose_half[-2:0:-1]]
+mesh('Instrument nose face', nose_rim, [tuple(reversed(range(len(nose_rim))))], tile)
+# The prow ends in the forward survey head: a titanium bezel and its optic.
+head = Vector((0, nose_y, -0.28))
+rod('Survey head bezel', head + Vector((0, 0.02, 0)), head - Vector((0, 0.035, 0)), 0.118, ti, 48, 0.104)
+rod('Survey head optic', head - Vector((0, 0.020, 0)), head - Vector((0, 0.030, 0)), 0.086, optic, 48)
+
+
+def slab(n, top, bottom, m, b=0.018):
+    v = top + bottom
+    N = len(top)
+    fs = [tuple(range(N)), tuple(range(2 * N - 1, N - 1, -1))] + [
+        ((i + 1) % N, i, i + N, (i + 1) % N + N) for i in range(N)
+    ]
+    return mesh(n, v, fs, m, b)
+
+
+def quad(n, pts, m):
+    return mesh(n, pts, [tuple(range(len(pts)))], m)
+
+
+def skin(name, points, mat, outward, depth=0.045, bevel=None):
+    points = list(map(Vector, points))
+    normal = (points[1] - points[0]).cross(points[-1] - points[0]).normalized()
+    if normal.dot(Vector(outward)) < 0:
+        points.reverse()
+        normal.negate()
+    return slab(
+        name,
+        points,
+        [p - normal * depth for p in points],
+        mat,
+        min(0.025, depth * 0.40) if bevel is None else bevel,
+    )
+
+
+# The loft is a single skin over a hollow hull. A blanking wall between each
+# engine pod and the pressure cabin keeps a hairline joint in the pod's faceted
+# skirt from showing the lit cabin through it.
+for s in (-1, 1):
+    # Keep the internal partition below the falling deck and inside the heel.
+    wall = [Vector((s * 4.5, y, z)) for y, z in [(5.6, -0.55), (17.10, -0.26), (17.10, 1.92), (5.6, 1.92)]]
+    mesh('Pod blanking wall', wall, [(0, 1, 2, 3), (3, 2, 1, 0)], seal)
+
+
+F = 16.5
+
+
+def belly(side, x):
+    # The upper and lower trailing edges have different longitudinal sweeps.
+    rail = [P(side, F, u) for u in (11, 10, 9, 8, 7)]
+    for a, b in zip(rail, rail[1:]):
+        if abs(b.x) >= x:
+            return a.lerp(b, (x - abs(a.x)) / max(0.001, abs(b.x) - abs(a.x)))
+    return rail[-1]
+
+
+# Tail heights and aft ordinates on the design drawing. The full span uses
+# one crease at the end of the loft. From here the deck descends directly
+# into the rolled nozzle lips, including across the ramp header.
+def stern_lip(side, u):
+    tip = P(side, F, u)
+    aft = [18.55, 18.55, 18.36, 17.90, 17.63, 19.44, 19.02, 17.51]
+    k = min(int(u), len(aft)-2)
+    y = blend(aft[k], aft[k+1], u-k)
+    return Vector((tip.x, y, tip.z - 0.219 * (y-tip.y)))
+
+
+# End of the bonded deck. Only the outer engine cap begins its steeper
+# downward rake here; the header above the access ramp keeps its full run.
+def cap_crease(side, u):
+    tip = stern_lip(side, u)
+    return tip.lerp(P(side, F, u), 0.58 * max(0.0, min(1.0, u - 3.0)))
+
+
+def tail_section(side, u, t):
+    tip = stern_lip(side, u)
+    floor = min(belly(side, abs(tip.x)).z, tip.z - 0.52)
+    if u == 3:
+        # The mating edge on the fixed ramp cheek is straight.
+        return Vector((tip.x-side*0.13, tip.y-0.38, floor)).lerp(tip, t)
+    if u == 7:
+        heel = Vector((side*8.01, 17.50, -0.10))
+        exit_bottom = Vector((side*8.16, 18.15, 0.23))
+        exit_top = Vector((side*8.22, 18.31, 1.16))
+    else:
+        x = DRIVE_STATIONS[u]
+        exit_bottom = throat(side, x, -0.96, 0.26)
+        exit_top = throat(side, x, 0.96, 0.26)
+        heel = exit_bottom + Vector((-side*0.09, -0.78, -0.61))
+    if t <= 0.26:
+        return heel.lerp(exit_bottom, t / 0.26)
+    if t <= 0.62:
+        return exit_bottom.lerp(exit_top, (t-0.26) / 0.36)
+    return exit_top.lerp(cap_crease(side, u), (t-0.62) / 0.38)
+
+
+NOZZLE_RAILS = (3, 3.45, 4, 5, 6, 6.55, 7)
+DECK_RAILS = (0, 1, 2) + NOZZLE_RAILS
+DRIVE_STATIONS = {3.45: -1.32, 4: -0.68, 5: 0.31, 6: 1.00, 6.55: 1.32}
+
+
+def throat(side, x, h, depth=0):
+    """Local injector coordinates, shared with exhaust-shape.js (positive depth aft)."""
+    aft = min(-0.31 + 0.844*(x+0.68), 0.313*(x-0.31), -0.333*(x-0.31))
+    drop = 0.078*max(0, -x-0.68) + 0.30*max(0, x-0.31)
+    return Vector((side*(6.45+x), 18.55+aft+0.16*h+depth, 1.24+h-drop))
+
+
+# Moving foil. Thin higher aspect outer panels pivot around a vertical pin in the fixed glove.
+# Beam from the pin, leading edge, trailing edge, thickness.
+WING_PIN = Vector((8.15, 3.10, 0.12))
+WING = [
+    (-1.05, -5.24, 5.72, 0.68),
+    (0.62, -4.88, 7.62, 0.65),
+    (3.60, -1.84, 6.45, 0.50),
+    (6.10, 1.94, 6.39, 0.34),
+    (9.50, 6.26, 7.66, 0.15),
+    (10.02, 6.87, 7.09, 0.065),
+]
+
+
+def foil_plan(x):
+    """Leading edge, trailing edge and height of the lower face at beam x."""
+    u = x - WING_PIN.x
+    i = next((k for k in range(len(WING)-2) if u <= WING[k+1][0]), len(WING)-2)
+    a, b = WING[i], WING[i+1]
+    f = (u-a[0])/(b[0]-a[0])
+    le, te, th = (blend(a[k], b[k], f) for k in (1, 2, 3))
+    return le+WING_PIN.y, te+WING_PIN.y, WING_PIN.z+0.065*u+th*0.15-0.108+0.013*(i+f)
+
+
+def wing_span(s):
+    global section
+    center = Vector((s * WING_PIN.x, WING_PIN.y, WING_PIN.z))
+    moving('wing-' + ('stbd' if s > 0 else 'port'), center)
+    # loft through airfoil sections with dog-leg leading and trailing edges
+    strips = WING
+
+    def wpoint(j, t, h=0):
+        if j >= len(strips) - 1:
+            i = len(strips) - 2
+            f = 1.0
+        else:
+            i = int(j)
+            f = j - i
+        a, b = strips[i], strips[i + 1]
+        x, le, te, th = [blend(aa, bb, f) for aa, bb in zip(a, b)]
+        # asymmetric foil with increasing tip dihedral
+        z = 0.065 * x + th * (0.15 + 0.82 * sin(pi * t) ** 0.62) + h
+        return center + Vector((s * x, blend(le, te, t), z))
+
+    for a in range(len(strips) - 1):
+        for t1, t2, m in [
+            (0, 0.075, tile),
+            (0.075, 1, seal),
+        ]:
+            vs = [wpoint(a + i / 4, t1 + (t2 - t1) * k / 11) for i in range(5) for k in range(12)]
+            faces = [
+                (i * 12 + k, (i + 1) * 12 + k, (i + 1) * 12 + k + 1, i * 12 + k + 1) for i in range(4) for k in range(11)
+            ]
+            if s < 0:
+                faces = [f[::-1] for f in faces]
+            mesh('Metered foil skin', vs, faces, m, smooth=True)
+        # A continuous underside, including both edges. ventral.wing_skin lays
+        # the fitted panels over it from the same stations.
+        def underside(j,t,h=0):
+            return wpoint(j,0).lerp(wpoint(j,1),t) - Vector((0,0,.108-.013*j+h))
+        pts = [underside(a+j,t) for j,t in [(0,0),(0,1),(1,1),(1,0)]]
+        quad('Lower foil',pts[::s],seal)
+        for t in (0,1):
+            pts = [wpoint(a,t),wpoint(a+1,t),underside(a+1,t),underside(a,t)]
+            quad('Wing edge',pts[::s if t else -s],tile)
+    for j in (0,5):
+        vs = [p for i in range(25) for p in (wpoint(j,i/24),underside(j,i/24))]
+        mesh('Foil end cap',vs,[(i,i+1,i+3,i+2)[::s if j else -s] for i in range(0,48,2)],tile)
+    # Survey antenna end aperture, non-glowing ceramic insert / modest position light.
+    line('Tip aperture', [wpoint(4.59, t, 0.012) for t in [0.23, 0.48, 0.75]], 0.034, ink)
+    ell('Navigation lens', wpoint(4.87, 0.56, 0.035), (0.080, 0.14, 0.045), nav_green if s > 0 else nav_red)
+    section = 'exterior'
+
+
+for s in [-1, 1]:
+    wing_span(s)
+
+
+def ramp_point(t, side, outer=False):
+    width = 2.18 + 0.20 * min(1, t / 0.902)
+    # Maximum shell depth is mid-panel. Both skins meet along the leading toe.
+    bulge = 0.036 + 0.075 * min(1, t * 12, (1 - t) * 12) if outer else 0
+    return (side * width, 15.15 + 3.438 * t + 0.593 * bulge, -0.06 + 2.529 * t - 0.805 * bulge)
+
+
+# The modules use the construction functions above and the active assembly.
+from . import landing_train
+
+# The ramp is the pressure door; there is no inner leaf (see ramp_bay.py).
+moving('ramp', (0, 15.15, -0.06))
+
+
+for t in [0.12, 0.24, 0.36, 0.48, 0.60, 0.72, 0.84, 0.96]:
+    a = Vector(ramp_point(t, -0.91))
+    b = Vector(ramp_point(t, 0.91))
+    line('Traction strip', [a, b], 0.014, seal)
+section = 'exterior'
+
+# The leg centres coincide with the three contact points in ship-landing.js.
+for name, x, y in [('nose', 0, -7.60), ('main-port', -6.15, 9.70), ('main-stbd', 6.15, 9.70)]:
+    landing_train.build(name,x,y)
+section = 'exterior'
+
+for side in (-1, 1):
+    # Keep both sliding shutters forward of the main gear door sweep.
+    for fore, x, y in [('fore', 4.05, -4.75), ('aft', 5.95, 5.83)]:
+        x *= side
+        name = fore + '-' + ('stbd' if side > 0 else 'port')
+        z = -1.13 if fore == 'fore' else -1.01
+        moving('lift-' + name, (x, y, z))
+        box('Vectoring cassette', (x, y, z), (1.23, 1.65, 0.24), ti, 0.085)
+        for k in range(5):
+            box('Lift throat', (x, y + (k - 2) * 0.28, z - 0.14), (0.95, 0.12, 0.038), hot, 0.024)
+        for sign, label in [(-1, 'left'), (1, 'right')]:
+            moving('cover-' + name + '-' + label, (x + sign * 0.37, y, z - 0.19))
+            # The leaf runs in behind the trunk skin, .02 m under its face. Its
+            # ends overlap the pointed opening cut in ventral.openings.
+            def leaf(name, u0, u1, fore, aft, depth, thick, m, bev=.008):
+                skin(name, [(x+sign*u, y+v-.27*u*(1 if v > 0 else -1), z-depth) for u, v in
+                            ((u0,fore),(u1,fore),(u1,aft),(u0,aft))], m, (0,0,-1), thick, bev)
+            leaf('Lift well door', .012, .79, -1.10, 1.10, .20, .045, carbon)
+            for a, b in [(-1.105,-.375),(-.363,.363),(.375,1.105)]:
+                leaf('Shutter slat', .005, .80, a, b, .243, .038, ablator)
+            for v in (-.62,0,.62):
+                landing_train.cylinder('Keeper', (x+sign*.075,y+v,z-.24),
+                                       (x+sign*.075,y+v,z-.2445), .02, ti, 10)
+        section = 'exterior'
+
+landing_lights = []
+for side in (-1, 1):
+    lens = P(side, -14.5, 4.52)
+    line('Landing optic', [lens + Vector((0, -0.17, 0.012)), lens + Vector((0, 0.17, 0.012))], 0.036, lamp)
+    landing_lights.append((lens.x, lens.z, lens.y))
+
+
+def far_shell():
+    """Unbaked distant hull. The live wings, gear and ramp retain their silhouettes."""
+    from . import dorsal, stern
+
+    vertices = []
+    faces = []
+    ids = []
+    materials = [main, graph, carbon, tile, optic, seal, hot, gunmetal]
+
+    def face(points, mat):
+        first = len(vertices)
+        # Study Y is aft. Reflect into Blender game space and reverse winding.
+        vertices.extend((p.x, -p.y, p.z) for p in points)
+        faces.append(tuple(reversed(range(first, len(vertices)))))
+        ids.append(materials.index(mat))
+
+    stations_z = sorted(set([r[0] for r in stations] + [CANOPY_TOE, -11.6, -8.5, CANOPY_HOOP, CANOPY_AFT]))
+    for side in (-1, 1):
+        for a, b in zip(stations_z, stations_z[1:]):
+            for j in range(7 if a >= CANOPY_AFT else 0, 11):
+                pts = [Q(side, a, j), Q(side, a, j + 1), Q(side, b, j + 1), Q(side, b, j)]
+                mat = base_material(j, (a + b) * 0.5, 2)
+                face(pts if side > 0 else pts[::-1], optic if mat == glass else mat)
+
+        def aft_face(points, material):
+            face(points if side > 0 else points[::-1], material)
+
+        for pts, material in dorsal.silhouette():
+            aft_face([Vector((p.x * side, p.y, p.z)) for p in pts], material)
+
+        for pts, material in stern.silhouette():
+            n = (pts[1] - pts[0]).cross(pts[-1] - pts[0])
+            pts = [Vector((p.x * side, p.y, p.z)) for p in pts]
+            face(pts if (n.y >= 0) == (side > 0) else pts[::-1], material)
+    nose = ring(stations[0][0])
+    face(list(reversed(nose + [Vector((-v.x, v.y, v.z)) for v in nose[-2:0:-1]])), tile)
+    data = bpy.data.meshes.new('exterior-far')
+    data.from_pydata(vertices, [], faces)
+    for m in materials:
+        data.materials.append(m)
+    for poly, idx in zip(data.polygons, ids):
+        poly.material_index = idx
+    ob = bpy.data.objects.new('exterior-far', data)
+    sc.collection.objects.link(ob)

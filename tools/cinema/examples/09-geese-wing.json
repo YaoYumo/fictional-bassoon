@@ -1,0 +1,49 @@
+{
+  "seed": "09-geese-wing",
+  "output": {
+    "width": 2560,
+    "height": 1440,
+    "fps": 24,
+    "quality": "ultra",
+    "warmup": 32,
+    "samples": 32
+  },
+  "shots": [
+    {
+      "duration": 8,
+      "planet": 0,
+      "dir": [0.015970312453865338, -0.7530611710232398, 0.6577566585122745],
+      "weather": "clear",
+      "rate": 1,
+      "above": "plane",
+      "relative": "flock",
+      "look": "flock",
+      "sun": 14,
+      "phase": "evening",
+      "camera": [
+        {
+          "t": 0,
+          "pos": [-2.46, -0.13, 0.53],
+          "mm": 36,
+          "pitch": -2
+        },
+        {
+          "t": 8,
+          "pos": [-2.54, 0.02, 0.08],
+          "mm": 37,
+          "pitch": -2
+        }
+      ],
+      "flock": {
+        "species": "goose",
+        "speed": 17.1,
+        "count": 19,
+        "formation": "line",
+        "seed": "wind",
+        "start": [-50, 162, -168],
+        "heading": 0
+      },
+      "clouds": false
+    }
+  ]
+}

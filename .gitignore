@@ -1,0 +1,56 @@
+node_modules/
+screenshots/
+dist/
+test-results/
+tmp/
+/assets/cloud-cumulus-sprite.png
+/assets/cloud-cumulus-sprite-v1.png
+*.log
+
+# 本地调试/过程文档，不应进入远端
+tools/_*.mjs
+tools/_*.js
+design-qa.md
+requirements.md
+
+# WebGPU 迁移实验期间产生的临时对比/诊断文件
+exp-*.png
+stash-*.js
+stash-*.patch
+tools/parity-*.js
+tools/color-probe.js
+tools/dump-shaders.js
+tools/capture-one.js
+tools/transpile-glsl.js
+
+# 编辑器 / 操作系统私有文件
+.trae/
+.trae-html-share-packages/
+.idea/
+.vscode/
+*.swp
+.DS_Store
+Thumbs.db
+.workbuddy/
+.claude/
+
+# 本地一键启动脚本（本机专用，不入库）
+*.bat
+
+
+# Blender 脚本的 Python 字节码缓存
+__pycache__/
+
+# 本地文档与开发记录（保留在本地工作区，不纳入远端最新版本）
+docs/
+AGENTS.md
+CLAUDE.md
+tools/_local/
+
+# Fab / Megascans 资产：原始下载和派生文件都不进公开仓库（见 AGENTS.md）
+assets-src/
+/assets/fab/
+/assets/virtual-geometry/
+
+# Local ship development archive
+/archive/ships/halcyon-vii-isobath-0.51.0/

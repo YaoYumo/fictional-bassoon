@@ -1,0 +1,88 @@
+// Reproducible developer-only universe shortlist.
+//
+// This does not declare a winner by itself. It cheaply rejects weak seeds by
+// inspecting their deterministic astronomy, then the top candidates still go
+// through the browser capture and traversal pass in tools/explore.js.
+
+import { generateSystemSpec } from '../src/astronomy.js';
+import { makeRng } from '../src/rng.js';
+import { makeWord } from '../src/names.js';
+import { nearbyGalaxyCells } from '../src/galaxy-layout.js';
+import { ACTIVE_GALAXY_ID, getGalaxyConfig } from '../src/world-config.js';
+
+const galaxyArg = process.argv.find((arg) => arg.startsWith('--galaxy='));
+const galaxy = getGalaxyConfig(galaxyArg?.split('=')[1] || ACTIVE_GALAXY_ID);
+const CANDIDATE_STREAM = `DEEP-SPACE-CURATION-V1:${galaxy.id}`;
+const countArg = process.argv.find((arg) => arg.startsWith('--count='));
+const topArg = process.argv.find((arg) => arg.startsWith('--top='));
+const candidateCount = Math.max(1, Number(countArg?.split('=')[1]) || 512);
+const topCount = Math.max(1, Number(topArg?.split('=')[1]) || 12);
+
+function scoreSeed(seed) {
+  const home = generateSystemSpec(seed, '0,0,0');
+  const planets = home.bodies.filter((body) => !body.parentId);
+  const moons = home.bodies.filter((body) => body.parentId);
+  const landable = home.bodies.filter((body) => body.landable !== false);
+  const homeTypes = new Set(planets.map((body) => body.type));
+  const landableTypes = new Set(landable.map((body) => body.type));
+  const firstTypes = new Set(planets.slice(0, 4).map((body) => body.type));
+  const typeCounts = new Map();
+  for (const body of planets) typeCounts.set(body.type, (typeCounts.get(body.type) || 0) + 1);
+
+  let score = homeTypes.size * 5 + landableTypes.size * 2 + firstTypes.size * 3;
+  score += Math.min(moons.length, 6) * 1.5;
+  score += Math.min(Math.max(planets.length - 6, 0), 4) * 1.5;
+  score += home.stars.length === 2 ? 5 : 0;
+
+  const bonuses = {
+    ocean: 10,
+    exotic: 8,
+    toxic: 5,
+    lava: 6,
+    gasGiant: 8,
+    iceGiant: 7,
+  };
+  for (const [type, bonus] of Object.entries(bonuses)) {
+    if (homeTypes.has(type)) score += bonus;
+  }
+  if ((homeTypes.has('gasGiant') || homeTypes.has('iceGiant')) && moons.length > 0) score += 5;
+  for (const count of typeCounts.values()) score -= Math.max(0, count - 2) * 3;
+
+  const nearby = nearbyGalaxyCells(seed);
+  const nearbyTypes = new Set();
+  let nearbyBinaries = 0;
+  let nearbySpecials = 0;
+  for (const cell of nearby) {
+    const system = generateSystemSpec(seed, cell.id);
+    if (system.stars.length === 2) nearbyBinaries++;
+    for (const body of system.bodies) {
+      nearbyTypes.add(body.type);
+      if (['ocean', 'exotic', 'toxic', 'lava'].includes(body.type)) nearbySpecials++;
+    }
+  }
+  score += nearbyTypes.size * 0.75;
+  score += Math.min(nearbyBinaries, 6) * 0.5;
+  score += Math.min(nearbySpecials, 18) * 0.2;
+
+  return {
+    seed,
+    score: Math.round(score * 10) / 10,
+    home: home.properName,
+    stars: home.stars.map((star) => star.spectralClass).join(' + '),
+    planets: planets.length,
+    moons: moons.length,
+    types: [...homeTypes],
+    nearbyTypes: [...nearbyTypes].length,
+  };
+}
+
+const candidateRng = makeRng(CANDIDATE_STREAM);
+const seeds = new Set([galaxy.seed, 'EUCLID', 'ATLAS-7', 'VOYAGER-3']);
+while (seeds.size < candidateCount) {
+  seeds.add(`${makeWord(candidateRng, 2, 3).toUpperCase()}-${Math.floor(candidateRng() * 1000).toString().padStart(3, '0')}`);
+}
+
+const ranked = [...seeds].map(scoreSeed).sort((a, b) => b.score - a.score || a.seed.localeCompare(b.seed));
+console.table(ranked.slice(0, topCount));
+console.log(`\nCurated ${ranked.length} deterministic candidates for ${galaxy.name} with stream ${CANDIDATE_STREAM}.`);
+console.log('Static scores are a filter only; capture and play the finalists before changing the canonical seed.');

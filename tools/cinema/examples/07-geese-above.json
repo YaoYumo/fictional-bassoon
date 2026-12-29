@@ -1,0 +1,50 @@
+{
+  "seed": "07-geese-above",
+  "output": {
+    "width": 2560,
+    "height": 1440,
+    "fps": 24,
+    "quality": "ultra",
+    "warmup": 32
+  },
+  "shots": [
+    {
+      "duration": 8,
+      "planet": 0,
+      "dir": [0.015970312453865338, -0.7530611710232398, 0.6577566585122745],
+      "weather": "clear",
+      "rate": 1,
+      "above": "plane",
+      "relative": "flock",
+      "look": "flock",
+      "sun": 17,
+      "phase": "evening",
+      "camera": [
+        {
+          "t": 0,
+          "pos": [-1.6, 11.8, 27.6],
+          "pitch": -24,
+          "mm": 18.4
+        },
+        {
+          "t": 8,
+          "pos": [-1, 13.4, 28],
+          "pitch": -24,
+          "mm": 19.1
+        }
+      ],
+      "flock": {
+        "species": "goose",
+        "speed": 17.1,
+        "count": 15,
+        "formation": "v",
+        "seed": "pass",
+        "path": [
+          [-147, 444, 171],
+          [4, 441, 127],
+          [152, 438, 31]
+        ]
+      }
+    }
+  ]
+}

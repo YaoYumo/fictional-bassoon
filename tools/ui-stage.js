@@ -1,0 +1,314 @@
+// The page side of tools/ui-shots.js: stands where src/main.js stands, drives
+// the game's own UI class with made-up readings and builds no world.
+import { showGraphicsNotice } from '../src/graphics-notice.js';
+import { Color, Group, Quaternion, Vector3 } from 'three';
+import { UI } from '../src/ui.js';
+import { installGamepad } from '../src/gamepad.js';
+import { installGameShell } from '../src/game-shell.js';
+import { DriveTeller } from '../src/drive-call.js';
+import { FlightCourse } from '../src/flight-guidance.js';
+import { coursePlace, groundPlace, landingPlace, systemPlace, voyagePlace, worldPlace } from '../src/hud-readings.js';
+import { QUALITY_PROFILES, chooseAutomaticQuality, isLowPowerGpu, resolveGraphicsSettings } from '../src/graphics-settings.js';
+import { setInputDevice, setPromptContext } from '../src/key-glyphs.js';
+import { WalkHud } from '../src/walk-hud.js';
+import { CombatHud } from '../src/surface/combat-hud.js';
+import { VERSION } from '../src/version.js';
+import { isChinese, t } from '../src/i18n/index.js';
+import { localName } from '../src/i18n/names.js';
+import { StarMap } from '../src/starmap.js';
+import { PhotoMode } from '../src/photo-mode.js';
+import { ShipRadio } from '../src/radio.js';
+import { ShipRadioUI } from '../src/radio-ui.js';
+import { FleetViewer } from '../src/station/fleet.js';
+import { HALCYON } from '../src/halcyon/ship/ships/halcyon.js';
+
+const $ = id => document.getElementById(id);
+// The made-up readings are written here rather than in the language files.
+const said = (zh, en) => (isChinese() ? zh : en);
+$('version').textContent = 'v' + VERSION;
+// As at boot: HUD opacity, and the controller style sheets.
+installGameShell();
+installGamepad();
+const ui = new UI({ galaxyName: localName('银河系') });
+ui.setGraphicsSettings(resolveGraphicsSettings({}), QUALITY_PROFILES.ultra,
+  { gpu: said('示例显卡', 'Sample GPU'), recommendedQuality: 'ultra' });
+
+const DOSSIER = { catalog: 'MW-0038', name: said('示例行星', 'Sample Planet'), system: said('示例星系', 'Sample System'), type: said('繁茂类地', 'Lush world'),
+  gravity: '0.98 g', temperature: '17 °C', atmosphere: said('氮氧 · 可呼吸', 'N₂ / O₂ · Breathable'), moons: '2' };
+
+// A world, a star system and a voyage with just enough about them to be read.
+const SUN = new Vector3(.86, -.28, .42).normalize();
+const world = (name, type, more = {}) => ({
+  bodyId: name, name, type, isMoon: false, gravity: 9.81, R: 2.5e6, atmosphere: { composition: ['N₂', 'O₂'], pressureBar: .49 },
+  equilibriumK: 290, sunDirLocal: SUN, hasLiquid: true, liquid: 'water', seaLevel: 0, seaRadius: 2.5e6,
+  biomeAt: () => 'dryland', height: () => 40, surfaceRadius(d) { return this.R + this.height(d); }, ...more,
+});
+const HERE = new Vector3(.62, .5, -.6).normalize();
+const hill = (steep, rough) => d => {
+  const m = d.x * 2.5e6, n = d.z * 2.5e6;
+  return 60 + steep * m + rough * (Math.sin(m / 9) + .5 * Math.sin(m / 3.7 + 1) + .3 * Math.sin(n / 5));
+};
+const HOME = world('瑞亚星', 'lush'), THERE = world('居里星', 'ocean', { equilibriumK: 252 });
+const AIR = { temperatureK: 288, coverage: .3, sustained: 7, precipitation: 0, precipitationKind: 'none', storm: 0 };
+const GOAL = { body: THERE, label: '居里星' };
+const here = (hours, weather = AIR) => ({ direction: HERE, height: 40, hours, weather, home: '法拉第星系' });
+const voyage = (share, more) => ({ goal: GOAL, flying: true, phase: 'run', plan: {}, remaining: 24 * (1 - share), total: 24, distance: 2.93e8, shown: 6139000, ...more });
+const orbit = (id, d) => ({ body: { bodyId: id }, frame: { position: new Vector3(d, 0, 0) } });
+const planets = [6e8, 9e8, 1.4e9, 2.1e9, 3e9, 4.4e9].map((d, i) => orbit('p' + i, d));
+const SYSTEM = { name: '法拉第星系', starViews: [{ positionUniv: new Vector3() }], frames: new Map(planets.map(p => [p.body.bodyId, p.frame])),
+  spec: { systemId: 'a', stars: [{ spectralClass: 'G8V' }], bodies: planets.map(p => p.body), compactObjects: [] } };
+
+function pad(planet, pitch) {
+  const up = new Vector3(0, 1, 0), quat = new Quaternion().setFromAxisAngle(up, -Math.PI / 2);
+  const parkedLocalQuat = new Quaternion().setFromAxisAngle(new Vector3(0, 0, 1), pitch).multiply(quat);
+  return { padLocal: up.clone().multiplyScalar(planet.surfaceRadius(up) + 2.26), parkedLocalQuat, slopeDeg: Math.abs(pitch) * 180 / Math.PI };
+}
+const slope = world('瑞亚星', 'lush', { height: hill(.094, .16) }), crag = world('瑞亚星', 'lush', { height: hill(.36, 1.1) });
+const sea = world('瑞亚星', 'lush', { height: () => -38 });
+const straightDown = { pad: null, below: new Vector3(0, 2.5e6, 0), ahead: new Vector3(1, 0, 0), weather: AIR };
+
+// What the corners say; `after` seconds in they have shrunk to one line.
+const CORNERS = {
+  arrive: { place: () => worldPlace(HOME, here(13.2)), altitude: 5250000, speed: 0 },
+  cruise: { place: () => worldPlace(HOME, here(10.4)), after: 20, altitude: 49018, speed: 612 },
+  low: { place: () => groundPlace(HOME, { ...here(9.2, { ...AIR, coverage: .9 }), height: -20 }), altitude: 2883, speed: 246 },
+  dusk: { place: () => groundPlace(world('瑞亚星', 'lush', { biomeAt: () => 'grass' }), here(17.05, { ...AIR, coverage: .9 })), altitude: 420, speed: 96 },
+  night: { place: () => worldPlace(world('居里星', 'ice', { atmosphere: { composition: ['N₂', 'CH₄'], pressureBar: .03 }, equilibriumK: 205 }), here(23.4)), altitude: 5250000, speed: 0 },
+  giant: { place: () => worldPlace(world('巴塔哥尼亚星', 'gasGiant', { isGasGiant: true, gravity: 21.5, atmosphere: { composition: ['H₂', 'He'], pressureBar: null }, equilibriumK: 124 }), here(8.1)), altitude: 9.2e7, speed: 900 },
+  deep: { place: () => systemPlace(SYSTEM, new Vector3(1.8e9, 0, 0)), altitude: null, speed: 8200 },
+  lock: { place: () => worldPlace(HOME, here(14.6)), after: 20, course: () => coursePlace(GOAL, { distance: 3.11e8, seconds: 19.4 }), altitude: 293813, speed: 540, marker: { distance: said('31.1 万 km', '311,000 km') } },
+  'lock-rest': { place: () => worldPlace(HOME, here(14.6)), course: () => coursePlace(GOAL, { distance: 3.11e8, seconds: 19.4 }), after: 20, settled: true, altitude: 293813, speed: 540, marker: { distance: said('31.1 万 km', '311,000 km') } },
+  voyage: { voyage: () => voyagePlace(voyage(.52)), altitude: 1e6, speed: 540, marker: { distance: said('29.3 万 km', '293,000 km') } },
+  spool: { place: () => worldPlace(HOME, here(14.6)), after: 20, voyage: () => voyagePlace(voyage(0, { flying: false, phase: 'align', charge: .43, off: 0, shown: 540 })), altitude: 293813, speed: 540 },
+  land: { place: () => groundPlace(HOME, here(8.47, { ...AIR, temperatureK: 287, sustained: 8, coverage: .5 })), after: 20, ground: () => landingPlace(slope, { pad: pad(slope, .094), weather: AIR }), altitude: 95, speed: 38 },
+  steep: { place: () => groundPlace(HOME, here(8.47)), after: 20, ground: () => landingPlace(crag, straightDown), altitude: 95, speed: 38 },
+  sea: { place: () => groundPlace(HOME, { ...here(8.47), height: -38 }), after: 20, ground: () => landingPlace(sea, { pad: { ...pad(HOME, 0), afloat: true }, weather: AIR }), altitude: 95, speed: 38 },
+};
+
+// The drive key: `uses` past three and it only gives its name; `drive` is what
+// the flight controls read. A goal is taken from the corner that names it.
+const IDLE = { cruise: false, charge: 0, fieldSpeed: 0, voyage: null };
+const FAST = { ...IDLE, cruise: true, charge: 1, fieldSpeed: 32000, fieldTime: 9, setSpeed: 32000, targetSpeed: 32000, stopDistance: 71200,
+  requestedSpeed: 32000, nav: { vel: new Vector3(0, 0, -900) }, course: Object.assign(new FlightCourse(), { solidName: '瑞亚星', solid: 2.94e6 }) };
+Object.assign(CORNERS, {
+  'drive-low': { ...CORNERS.low, after: 20, uses: 0, altitude: 7400, speed: 480 },
+  'drive-ready': { ...CORNERS.cruise, uses: 0, altitude: 12600, speed: 900 },
+  'drive-charge': { ...CORNERS.cruise, altitude: 293813, speed: 900, drive: { ...FAST, charge: .56, fieldSpeed: 0 } },
+  'drive-on': { ...CORNERS.cruise, uses: 0, altitude: 2.94e6, speed: 32000, drive: FAST },
+  'drive-off': { ...CORNERS.cruise, altitude: 2.94e6, speed: 14000, drive: { ...IDLE, fieldSpeed: 13000 } },
+});
+
+// Flight readings keep coming, as they do in play, so the instruments draw.
+function fly(readings, corner = CORNERS.cruise, deck = false, name = '') {
+  ui.setHudMode('space');
+  ui.setCockpitView(deck);
+  ui.setSystem(said('示例星系', 'Sample System'));
+  ui.setAltitude(corner.altitude, readings.speed);
+  ui.setHeading(72);
+  ui.setHint(said('<b>W/S</b> 推进/反推 · <b>A/D</b> 侧推 · <b>R/C</b> 升降 · <b>Q/E</b> 滚转 · <b>M</b> 星图',
+    '<b>W/S</b> Thrust/Reverse · <b>A/D</b> Strafe · <b>R/C</b> Up/Down · <b>Q/E</b> Roll · <b>M</b> Map'), true);
+  if (corner.marker) ui.setDestinationMarker({ show: true, name: localName('居里星'), distance: corner.marker.distance, x: innerWidth * .6, y: innerHeight * .4 });
+  const { captions } = ui.shipHud;
+  const words = () => Object.fromEntries(['place', 'course', 'voyage', 'ground'].map(k => [k, corner[k]?.() ?? null]));
+  // Let the clock of the corners run ahead to the moment the state is about.
+  if (corner.after) {
+    const { place, course, ...rest } = words();
+    captions.director.update(0, { place, course: corner.settled ? course : null });
+    captions.director.update(corner.after, { place, course: corner.settled ? course : null });
+    if (rest.ground) for (let i = 0; i < 2; i++) captions.director.update(1.3, { place, ground: rest.ground });
+  }
+  let last = performance.now();
+  const teller = new DriveTeller(corner.uses ?? 3, () => {});
+  const drive = { ctl: corner.drive ?? { ...IDLE, voyage: corner.voyage ? { flying: name !== 'spool', charge: .43 } : null },
+    clearance: corner.altitude ?? Infinity, deck, goal: corner.course ? localName('居里星') : '', speed: 0 };
+  const lens = { projectionMatrix: { elements: [0, 0, 0, 0, 0, 1.81] } }, bow = new Vector3(0, 0, -readings.speed);
+  const tick = now => {
+    ui.shipHud.setDriveCall(teller.update((now - last) / 1000, drive));
+    if (corner.drive?.course) ui.shipHud.setFlightPath(true, bow, lens, corner.drive, false);
+    ui.setFlightTelemetry({ speedLimit: 1200, pulseFuelMax: 140, ...readings });
+    if (captions.due((now - last) / 1000, !deck)) captions.update(words(), .7);
+    last = now;
+    requestAnimationFrame(tick);
+  };
+  requestAnimationFrame(tick);
+}
+const CRUISE = { speed: 420, pulseFuel: 96 };
+
+// On foot: the walking HUD's own module, fed the way main.js feeds it.
+const GUNS = ['PAC-9', 'KR-7', 'VANTAGE', 'VESPER 9', 'M12', 'STRIX 9'];
+const WRIST = { key: 'Tab', say: said('手环地图', 'Wrist map') };
+const CALL = { rover: { key: 'Y', say: said('呼叫全地形车', 'Call the rover') }, bring: { key: 'Y', say: said('叫全地形车过来', 'Bring the rover here') },
+  roverComing: { say: said('全地形车正在过来', 'Rover on its way'), coming: true }, ship: { key: 'T', say: said('呼叫飞船', 'Call the ship') },
+  shipComing: { say: said('飞船正在飞来', 'Ship on its way'), coming: true }, gun: { key: 'G', say: said('取出武器', 'Draw weapon') } };
+const mark = (x, y, distance, act = '') => ({ eye: { x, y, z: -1 }, distance, act });
+const PISTOL = { index: 0, names: GUNS, ammo: 24, size: 30, load: null, frags: 3, maxFrags: 3, key: 'Q' };
+const country = (hours, weather = AIR, biome = 'grass') => groundPlace(world('瑞亚星', 'lush', { biomeAt: () => biome }), here(hours, weather));
+const WALKS = {
+  out: { place: country(10.4), calls: { rover: CALL.rover, gun: CALL.gun } },
+  afar: { calls: { rover: CALL.rover, ship: { ...CALL.ship, far: 320 } }, marks: { ship: mark(.5, -.02, 320) } },
+  quiet: { used: true, after: 30, calls: { rover: CALL.rover, ship: CALL.ship }, marks: { ship: mark(.5, -.02, 953) } },
+  look: { used: true, after: 30, calls: { rover: CALL.bring, ship: CALL.ship }, marks: { ship: mark(.02, .01, 480, `[T] ${CALL.ship.say}`), rover: mark(-.55, -.06, 86) } },
+  bound: { used: true, after: 30, calls: { rover: CALL.rover, ship: CALL.ship }, marks: { ship: mark(.5, -.02, 953), goal: mark(-.02, .03, 48300, said('瀑布', 'Waterfall')) } },
+  behind: { used: true, after: 30, calls: { rover: CALL.bring, ship: CALL.ship }, marks: { ship: { ...mark(1, 0, 1240), eye: { x: 1, y: 0, z: 1 } }, rover: { ...mark(1, 0, 210), eye: { x: 1, y: 0, z: .2 } } } },
+  coming: { used: true, after: 30, calls: { rover: CALL.roverComing, ship: CALL.shipComing } },
+  dawn: { used: true, place: country(7.05), dawn: true, calls: { rover: CALL.rover, ship: CALL.ship }, marks: { ship: { ...mark(-1, 0, 1240), eye: { x: -1, y: 0, z: .3 } } } },
+  gun: { used: true, after: 30, calls: { rover: CALL.rover, ship: CALL.ship }, gun: PISTOL, sights: {} },
+  low: { used: true, after: 30, calls: { rover: CALL.rover, ship: CALL.ship }, gun: { ...PISTOL, ammo: 5, frags: 1, key: '' }, sights: {} },
+  reload: { used: true, after: 30, calls: { rover: CALL.rover, ship: CALL.ship }, gun: { ...PISTOL, ammo: 5, load: .62, key: '' }, sights: { reloading: true } },
+  pick: { used: true, after: 30, calls: { rover: CALL.rover, ship: CALL.ship }, gun: { ...PISTOL, key: '' }, pick: { ...PISTOL, index: 3, size: 36, ammo: 36, key: '' }, sights: {} },
+  shells: { used: true, after: 30, calls: { rover: CALL.rover, ship: CALL.ship }, gun: { ...PISTOL, index: 4, size: 8, ammo: 5, key: '' }, sights: { isShotgun: true, spread: .05 } },
+  hurt: { used: true, after: 30, calls: { rover: CALL.rover, ship: CALL.ship }, gun: { ...PISTOL, ammo: 17, frags: 1, key: '' }, sights: { shield: .62, spread: .03 }, blow: 2.05 },
+};
+
+function walk({ used, after = 2, place = country(10.4), calls, marks = {}, gun = null, pick, dawn, sights, blow }) {
+  document.body.classList.toggle('weapon-out', !!gun);
+  setPromptContext('foot');
+  ui.setHudMode('walk');
+  ui.setCrosshair(true);
+  const hud = new WalkHud(undefined, { used: new Set(used ? ['wrist', 'ship', 'rover', 'gun'] : []), keep() {} });
+  const combat = new CombatHud(), lens = [1.02, 1.81];
+  const view = { place, light: .8, calls: { wrist: WRIST, ...calls }, marks, lens, gun, hold: false };
+  hud.update(.2, dawn ? { ...view, place: country(6.6) } : view);
+  // Let its clock run ahead to the moment the state is about.
+  for (let at = 0; at < (dawn ? 70 : after); at += .5) hud.update(.5, dawn ? { ...view, place: country(6.6) } : view);
+  let last = performance.now(), told = false;
+  if (dawn) for (let at = 0; at < 1; at += .5) hud.update(.5, view);
+  const tick = now => {
+    const dt = (now - last) / 1000;
+    hud.update(dt, pick ? { ...view, gun: pick } : view);
+    if (blow && !told) { told = true; combat.triggerDamage(blow, .3); combat.damageArcs[0].life = combat.damageArcs[0].max = 60; combat.vignette = 1; }
+    if (blow) combat.vignette = .6;
+    combat.update(dt, { active: true, holstered: !gun, ...sights });
+    if (pick) hud.gun.picked = 1;
+    last = now;
+    requestAnimationFrame(tick);
+  };
+  requestAnimationFrame(tick);
+}
+
+function hero() {
+  ui.showHero(true);
+  ui.setHeroDossier(DOSSIER);
+  // As main.js does when the title backdrop is the home port: the small card.
+  $('hero-dossier').classList.add('orbital');
+  $('hero-dossier').querySelector('.hero-port').hidden = false;
+}
+
+function pause() {
+  fly(CRUISE);
+  $('pause-status').textContent = said('示例星系  ·  示例行星', 'Sample System  ·  Sample Planet');
+  $('pause-overlay').classList.remove('hidden');
+  $('resume-btn').focus();
+}
+
+// On foot the map, the radio and the rest are on the wrist.
+function pauseFoot() {
+  pause();
+  for (const id of ['pause-map-btn', 'pause-radio-btn', 'pause-photo-btn']) $(id).classList.add('hidden');
+  document.querySelector('.pause-time').hidden = true;
+  $('pause-wrist-note').hidden = false;
+}
+
+function settings(tab) {
+  hero();
+  ui.showGraphicsSettings(true);
+  ui.graphicsMenu.selectTab(tab, false);
+}
+
+// More asked of a computer than it was advised.
+function settingsOver(gpu, chosen, tab = 'display') {
+  ui.setGraphicsSettings(chosen, QUALITY_PROFILES.balanced,
+    { gpu, lowPowerGpu: isLowPowerGpu(gpu), recommendedQuality: chooseAutomaticQuality(gpu) });
+  settings(tab);
+}
+
+// The screens that need no game running behind them.
+function starMap(systemView) {
+  const star = { id: '0,0,0', pos: new Vector3(3, 0, 0), color: new Color(0xfff2d0) };
+  const universe = { galaxyId: 'milky-way', specialDestinations: [], civilizationSites: [],
+    system: { star: { id: 'elsewhere' }, ports: [], spec: { properName: '' } } };
+  const map = new StarMap({ getUniverse: () => universe, getNav: () => ({ pos: new Vector3() }),
+    getSeed: () => 'MILKY-038', getState: () => 'space' });
+  map.isOpen = true;
+  map.world = new Group();
+  map.root.classList.remove('hidden');
+  document.body.classList.add('starmap-open');
+  map.els.loading.classList.add('done');
+  if (systemView) {
+    map.mode = 'system';
+    map.root.classList.replace('mode-galaxy', 'mode-system');
+  }
+  map.updateRail();
+  map.updateHints();
+  map.updateResponsiveLayout();
+  map.selectStar(star, false);
+  if (systemView) map.onBodySelect(map.systemPreview(star).bodies[1]);
+}
+
+function photo(tab) {
+  const mode = new PhotoMode({ host: {
+    context: () => ({ system: localName('法拉第星系'), body: localName('瑞亚星'), timeLabel: said('当地 10:24', 'Local 10:24') }),
+    timeAvailable: () => true, hasPlayer: () => true, hasShip: () => true,
+  } });
+  mode.open({ position: new Vector3(), quaternion: new Quaternion(), up: new Vector3(0, 1, 0) });
+  mode.selectTab(tab);
+}
+
+function radio() {
+  const radioUI = new ShipRadioUI({ radio: new ShipRadio() });
+  radioUI.setAvailable(true);
+  radioUI.open();
+}
+
+const tabs = [...document.querySelectorAll('#graphics-settings-panel [data-tab]')].map(b => b.dataset.tab);
+const states = {
+  'notice-missing': () => showGraphicsNotice('webgpu-missing'),
+  'notice-failed': () => showGraphicsNotice('webgpu-failed', 'no WebGPU adapter'),
+  'notice-lost': () => showGraphicsNotice('webgpu-lost', 'device removed'),
+  'notice-integrated': () => showGraphicsNotice('graphics-integrated', 'Intel Iris Xe Graphics', { gpu: 'Intel Iris Xe Graphics' }),
+  'notice-integrated-mac': () => showGraphicsNotice('graphics-integrated-elsewhere', 'Intel Iris Plus Graphics', { gpu: 'Intel Iris Plus Graphics' }),
+  'notice-narrow': () => showGraphicsNotice('memory-narrow'),
+  'notice-low': () => showGraphicsNotice('memory-low', '', { memory: 4 }),
+  'notice-loading': () => showGraphicsNotice('memory-loading', 'loading balanced'),
+  'notice-playing': () => showGraphicsNotice('memory-playing', 'playing performance', { light: false }),
+  'loading-wait': () => { ui.setLoading(true, () => t('loading.wait')); ui.setLoadingProgress(0.37); },
+  'loading-stuck': () => {
+    ui.setLoading(true, () => t('loading.wait')); ui.setLoadingProgress(0.37);
+    const help = document.getElementById('loading-help'), [words, button, code] = help.children;
+    words.textContent = t('loading.stuck'); button.textContent = t('loading.tryAgain'); code.textContent = '37% · 0.91.3 · ' + navigator.userAgent;
+    help.classList.remove('hidden');
+  },
+  loading: () => { ui.setLoading(true, said('加载中', 'Loading')); ui.setLoadingProgress(0.62); },
+  splash: () => ui.showSplash(true),
+  hero,
+  'hero-slow-gpu': () => { hero(); ui.setHeroPerfHint(true, said('示例核显', 'Sample iGPU')); },
+  'perf-tutorial': () => { hero(); ui.showPerfTutorial(true); },
+  hud: () => fly(CRUISE),
+  'hud-low-pulse': () => fly({ ...CRUISE, pulseFuel: 20 }),
+  'hud-deck': () => fly(CRUISE, CORNERS.cruise, true),
+  ...Object.fromEntries(Object.entries(CORNERS).map(([name, corner]) => ['hud-' + name, () => fly({ speed: corner.speed, pulseFuel: 140 }, corner, false, name)])),
+  ...Object.fromEntries(['low', 'ready', 'on', 'charge'].map(name => ['hud-deck-' + name, () => fly({ speed: CORNERS['drive-' + name].speed, pulseFuel: 140 }, CORNERS['drive-' + name], true)])),
+  ...Object.fromEntries(Object.entries(WALKS).map(([name, scene]) => ['walk-' + name, () => walk(scene)])),
+  pause,
+  'pause-foot': pauseFoot,
+  ...Object.fromEntries(tabs.map(tab => ['settings-' + tab, () => settings(tab)])),
+  'settings-over': () => settingsOver('NVIDIA GeForce RTX 5070 Ti Laptop GPU', { quality: 'ultra' }),
+  'settings-over-details': () => settingsOver('NVIDIA GeForce RTX 3060', { overrides: { trees: 'ultra', grass: 'high' } }, 'flora'),
+  'settings-over-unknown': () => settingsOver('', { quality: 'ultra' }, 'flora'),
+  'settings-over-slow': () => settingsOver('Intel(R) UHD Graphics 620', { quality: 'balanced' }),
+  starmap: () => starMap(false),
+  'starmap-body': () => starMap(true),
+  ...Object.fromEntries(['lens', 'color', 'frame', 'director'].map(tab => ['photo-' + tab, () => photo(tab)])),
+  radio,
+  'ship-file': () => new FleetViewer({ ship: { def: HALCYON } }).open(),
+  'mobile-gate': () => $('mobile-gate').classList.remove('hidden'),
+};
+
+window.uiStage = {
+  states: Object.keys(states),
+  show(name, { pad = false } = {}) {
+    if (pad) setInputDevice('pad', 'xbox');
+    if (!name.startsWith('loading')) ui.setLoading(false);
+    states[name]();
+  },
+};
