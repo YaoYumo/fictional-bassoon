@@ -7,7 +7,7 @@
 // No three.js, so it runs in a worker and under node.
 import { TerrainHeightField } from '../../terrain-height-field.js';
 import { landColourAt } from '../../landform/palette.js';
-import { chartGroundFor } from '../attach.js';
+import { chartGroundFor, chartSeaFor } from '../attach.js';
 import { clamp } from '../../noise.js';
 
 // ---- the snapshot file: JSON with its typed arrays moved into one binary blob
@@ -37,7 +37,7 @@ export function terrainField(data) {
   const extra = data.extra;
   field.pal = { ...(field.pal || {}), ...extra.pal };
   for (const key of ['R', 'seaLevel', 'hAmp', 'fullMaxFreq']) field[key] = extra[key];
-  field.chartGround = chartGroundFor(field);
+  field.chartGround = chartGroundFor(field); field.chartSea = chartSeaFor();
   // landColourAt asks for the ground at full detail. A tile far coarser than
   // the smallest brooks can ask at its own: the same colours wherever there is
   // anything to see at that spacing, at a fraction of the cost (`groundFreq`).
@@ -59,6 +59,7 @@ export function terrainField(data) {
       if (t <= sea[0].t) k = 0;
       else for (let i = 1; i < sea.length; i++) if (t <= sea[i].t) { const a = sea[i - 1], b = sea[i], f = (t - a.t) / Math.max(1e-6, b.t - a.t); out.setRGB(a.c[0] + (b.c[0] - a.c[0]) * f, a.c[1] + (b.c[1] - a.c[1]) * f, a.c[2] + (b.c[2] - a.c[2]) * f); k = -1; break; }
       if (k >= 0) out.setRGB(...sea[k].c);
+      field.chartSea(dir, h, out);
     }
     let m = 1;
     if (maxFreq >= 230) m = 1 + field.nB.noise(dir.x * 230, dir.y * 230, dir.z * 230) * 0.06;

@@ -601,6 +601,7 @@ export class Planet extends TerrainHeightField {
     if (this.hasLiquid && h < this.seaLevel && this.liquid !== 'lava') {
       const depth = clamp((this.seaLevel - h) / (this.hAmp * 0.04), 0, 1);
       sampleStops(p.sea, 1 - depth, out);
+      if (this.chartSea) this.chartSea(dir, h, out);   // Vesper: frozen pools on the ice shelf
     } else {
       const tl = this.landT(h);
       sampleStops(p.land, tl, out);

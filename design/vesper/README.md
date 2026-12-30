@@ -17,7 +17,9 @@ Everything here runs on the CPU and is checked in node. The game renderer is not
 - **Chart:** `tools/vesper/bake-chart.py` reads `source/land-mask.png` and
   `source/surface-albedo.jpg`. From them it writes `src/vesper/chart-data.js`: crust height,
   rock, ice, salt, shelf and albedo, plus the basin frame. Run it with `--check` to measure
-  without writing.
+  without writing. Near the poles the mask's rows smear into ramps that are no class at all, and
+  the ice cap came out full of holes. So beyond 60° the concept's white counts as ice whatever
+  the mask says. Pits of a few cells wholly ringed by ice are filled.
 - **Landform:** `src/landform/world.js` hands Vesper's tuning to `vesperLandformSpec`.
   `buildLandform` then uses `createChartCrust` in place of the procedural plates. The game's
   own carving, flooding and climate solve run on top of the chart. That gives rivers, rain
@@ -28,6 +30,10 @@ Everything here runs on the CPU and is checked in node. The game renderer is not
   - `pal.cover` supplies the ten linear ground reflectances.
   - `planet.chartGround` (`src/vesper/attach.js`) paints the salt crust and ice caps. The
     WGSL land cover should take the same terms when the renderer is ported.
+  - `planet.chartSea` freezes what lies below sea level under the chart's ice: the shelf, the
+    capped land, and the polar water the concept paints white. The landform levels a low
+    front down to the water like any coast, which leaves pools in about 6% of the shelf. The
+    in-game water surface still needs the same rule when the renderer is ported.
 - **Habitat:** `src/vesper/habitat.js` → `habitatAt(planet, dir, out, scale)` returns a
   density for each species. The rules come from the atlas:
 
@@ -80,7 +86,7 @@ loading screen says why.
   ~12° to ~60°, a narrow band of easterly trades at the equator, and weak polar easterlies. It takes
   up water over the sea, rains out on windward slopes and sinks dry in the lee. So the west breach
   feeds the ring sea, and the 白脊盐原 lies under clear sky. Low sea fog lies on sheltered water and
-  windward coasts below ~1,050 m, as lobed translucent sheets under the cloud deck. The swirls drift
+  windward coasts below ~1,050 m, as thin, lobed translucent sheets under the cloud deck. The swirls drift
   with a two-phase flow, so they never smear. Fine noise erodes the cloud edges up close. The cloud
   tops are lit from the density's slope and shade each other toward the sun. They go warm at the
   terminator. The deck (tops ~5.5 km) rises with the terrain exaggeration and casts shadows down-sun.

@@ -145,9 +145,25 @@ def main(check=False):
     capland = (np.abs(mask - 160) < 25) | (white & (np.abs(lat) > math.radians(50)))
     snowpeak = white & (np.abs(lat) <= math.radians(50))
     seaice = mask < 22
+    # Near the poles the mask's rows smear into ramps that are no class at all
+    # (each row is one point stretched round a small circle), and the cap
+    # came out pocked with holes the concept does not have. There the
+    # concept's own white is ice whatever the mask says.
+    polar = np.abs(lat) > math.radians(60)
+    capland |= polar & (mx > 0.70) & (sat < 0.16)
     ice = np.zeros((H, W), np.float32)
     ice[capland] = 1.0; ice[snowpeak] = 0.7; ice[seaice] = 1.0
     ice = resize((ice * 255).astype(np.uint8), FW, FH, Image.BOX)
+    # and fill what pits are left inside the polar ice: holes of a few cells
+    # wholly ringed by ice (a closing would also square off every bay)
+    flon, flat = lonlat(FW, FH)
+    cap = np.pad(ice > 200, ((0, 0), (FW // 2, FW // 2)), mode='wrap')
+    holes = ndimage.binary_fill_holes(cap) & ~cap
+    lab, count = ndimage.label(holes)
+    sizes = ndimage.sum(holes, lab, range(1, count + 1))
+    small = np.isin(lab, 1 + np.nonzero(sizes <= 24)[0])[:, FW // 2:FW // 2 + FW]
+    ice = np.where(small & (np.abs(flat) > math.radians(60)), 255, ice).astype(np.uint8)
+    print('polar ice: %d cells of pits filled' % int((small & (np.abs(flat) > math.radians(60))).sum()))
     salt = resize((salt_full * 255).astype(np.uint8), FW, FH, Image.BOX).astype(np.float32)
     salt = np.clip(ndimage.gaussian_filter(salt, 0.7, mode=('nearest', 'wrap')), 0, 255).astype(np.uint8)
     alb = resize(albedo, FW, FH, Image.BOX)

@@ -118,7 +118,7 @@ const PLANET_FS = /* glsl */`
       vec3 fp = vec3(lon * cos(lat) * 14.0, lat * 24.0, cloudTime * 0.004);
       float lobes = fbm(fp, 4, px * 24.0), fine = fbm(fp * 9.0, 4, px * 216.0);
       float shape = fogK * clamp(cover, 0.0, 1.4) * (0.75 + 1.4 * lobes) + fine * 0.06;
-      float fog = smoothstep(0.27, 0.46, shape) * (0.44 + 0.35 * fine);
+      float fog = smoothstep(0.29, 0.50, shape) * (0.22 + 0.2 * fine);
       vec3 fogCol = vec3(0.84, 0.88, 0.92) * (0.95 + 0.6 * fine) * (SUN * max(mu, 0.0) * smoothstep(-0.05, 0.15, mu) * 1.55 + SKY * 0.06 * day + vec3(0.004));
       // a sheet seen from above: close by, the camera is down among it, not over it
       fog *= smoothstep(0.01, 0.05, length(camPos - vPos));
