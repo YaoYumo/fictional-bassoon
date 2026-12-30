@@ -13,8 +13,14 @@ const SALT = [0.70, 0.67, 0.61], CRUST = [0.48, 0.43, 0.37], ICE = [0.80, 0.84, 
 export function attachChart(planet) {
   if (planet.tuning?.chart !== VESPER_ID) return;
   planet.vesper = { ...VESPER, habitat: (dir, out, scale) => habitatAt(planet, dir, out, scale) };
-  // `a` is linear RGB, edited in place; `tilt` is the tangent of the slope
-  planet.chartGround = (dir, h, tilt, a, leaves) => {
+  planet.chartGround = chartGroundFor(planet);
+}
+
+// The authored ground on anything with fieldAt and R: the Planet, or the
+// terrain field the viewer's workers rebuild from a snapshot. `a` is linear
+// RGB, edited in place; `tilt` is the tangent of the slope.
+export function chartGroundFor(planet) {
+  return (dir, h, tilt, a, leaves) => {
     const salt = chartSalt(dir.x, dir.y, dir.z);
     if (salt > 0.02 && !leaves) {
       // a pan where it lies flat, crusted polygons breaking up toward its rim

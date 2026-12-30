@@ -9,6 +9,8 @@ import { SPECIES, windAt } from '../../src/vesper/habitat.js';
 import { FLORA, makePlant } from '../../src/vesper/flora/index.js';
 import { toGLB } from '../../src/vesper/flora/glb.js';
 import { vesperBody, vesperPlanet } from './fixture.js';
+import fs from 'node:fs';
+import { unpackSnapshot, terrainField, buildTile, tileIndex } from '../../src/vesper/viewer/terrain-field.js';
 
 let passed = 0;
 const ok = (name, fn) => { fn(); passed++; console.log('  ok', name); };
@@ -114,6 +116,31 @@ for (const sp of Object.values(FLORA)) ok(`${sp.zh} ${sp.en}: sound meshes, dete
   assert.equal(a.tri, b.tri); assert.deepEqual(a.bounds, b.bounds);
   assert.notDeepEqual(makePlant(sp.id, { seed: sp.seeds[1] }).bounds, a.bounds, 'seeds differ');
 });
+console.log('Viewer terrain (design/vesper/viewer/terrain.*, src/vesper/viewer/terrain-field.js)');
+{
+  const json = fs.readFileSync(new URL('../../design/vesper/viewer/terrain.json', import.meta.url), 'utf8');
+  const field = terrainField(unpackSnapshot(json, new Uint8Array(fs.readFileSync(new URL('../../design/vesper/viewer/terrain.bin', import.meta.url)))));
+  ok('the snapshot gives the Planet\'s own heights and colours (re-bake with tools/vesper/bake-terrain.js if not)', () => {
+    const d = new Vector3(), c = { r: 0, g: 0, b: 0, setRGB(r, g, b) { this.r = r; this.g = g; this.b = b; return this; }, copy(o) { return this.setRGB(o.r, o.g, o.b); }, lerp(o, t) { return this.setRGB(this.r + (o.r - this.r) * t, this.g + (o.g - this.g) * t, this.b + (o.b - this.b) * t); } }, rgb = [0, 0, 0];
+    for (let k = 0; k < 400; k++) {
+      d.set(Math.sin(k * 1.37), Math.cos(k * 0.71), Math.sin(k * 2.13 + 1)).normalize();
+      for (const f of [900, 60000]) {
+        const h = planet.height(d, f); assert.equal(field.height(d, f), h, 'height');
+        planet.colorAt(d, h, (k % 7) * 0.05, f, c); field.colourAt(d, h, (k % 7) * 0.05, f, rgb);
+        near(rgb[0], c.r, 1e-9, 'red'); near(rgb[1], c.g, 1e-9, 'green'); near(rgb[2], c.b, 1e-9, 'blue');
+      }
+    }
+  });
+  ok('a tile: finite, a skirt round it, every index in range', () => {
+    const N = 16, t = buildTile(field, { face: 2, level: 10, ix: 511, iy: 600, N }), nv = (N + 1) ** 2 + 4 * N;
+    assert.equal(t.h.length, nv); assert.equal(t.rgb.length, nv * 4);
+    for (const a of [t.rel, t.dir, t.h, t.grad, t.hc, t.gradc]) for (const v of a) assert.ok(Number.isFinite(v));
+    assert.ok(t.skirt.slice(0, (N + 1) ** 2).every((v) => v === 0) && t.skirt.slice((N + 1) ** 2).every((v) => v > 0));
+    for (const i of tileIndex(N)) assert.ok(i < nv);
+    near(t.h[0], planet.height(new Vector3(...t.dir.slice(0, 3)).normalize(), t.freq), 0.05, 'corner height');
+  });
+}
+
 ok('GLB export: a valid glTF 2.0 container', () => {
   const glb = toGLB(makePlant('tidalVane', { lod: 1 }), FLORA.tidalVane);
   const v = new DataView(glb.buffer ?? glb, glb.byteOffset ?? 0);

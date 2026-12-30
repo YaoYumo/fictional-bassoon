@@ -8,6 +8,7 @@ import { Orbit } from './orbit.js';
 import { PlanetView, TINTS } from './planet-view.js';
 import { FloraView } from './flora-view.js';
 import { VolumeClouds } from './volume-clouds.js';
+import { TerrainTiles } from './terrain-tiles.js';
 import { FLORA } from '../flora/index.js';
 
 const $ = (id) => document.getElementById(id);
@@ -23,13 +24,16 @@ const ABOUT = {
 const TOGGLES = { roots: '根系', dew: '露水 / 水膜', hairs: '银毛' };
 
 const canvas = $('view');
-const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, stencil: true, powerPreference: 'high-performance' });
 renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 1.0;
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFShadowMap;
 
 const planet = new PlanetView(renderer), flora = new FloraView(renderer);
 const orbit = new Orbit(planet.camera, canvas, { distance: 3.2, min: 1.06, max: 9 });
+const tiles = new TerrainTiles(planet, null);
+const params = new URLSearchParams(location.search);
+if (params.get('tilepx')) tiles.pixels = Number(params.get('tilepx'));   // the most screen pixels between two vertices
 const plantOrbit = new Orbit(flora.camera, canvas, { distance: 1, yaw: 0.65, pitch: 0.28 });
 plantOrbit.enabled = false;
 let mode = 'planet';
@@ -44,11 +48,17 @@ addEventListener('resize', resize); resize();
 // ---------------------------------------------------------------- planet
 try {
   await planet.load((f, what) => { $('meter').style.width = `${Math.round(f * 100)}%`; if (what) $('loading-text').textContent = `读取 ${what.split('/').pop()}…`; });
+  $('loading-text').textContent = '读取地形场…';
+  tiles.material = planet.tileMaterial;
+  await tiles.load();
 } catch (e) { window.vesperFail?.(e.stack || e.message || e); throw e; }
+// the camera may come down to a few tens of metres over the ground under it
+orbit.minAlt = 25 / planet.meta.radius;
+orbit.surface = () => planet.ground ?? 1;
 $('loading-text').textContent = '生成云体噪声…';
 await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
 const vol = new VolumeClouds(renderer, planet);
-window.vesper = { planet, vol, THREE };   // for poking at from the console
+window.vesper = { planet, vol, tiles, orbit, THREE };   // for poking at from the console
 $('loading-text').textContent = '编译着色器…';
 const meta = planet.meta;
 $('facts').textContent = [
@@ -123,6 +133,7 @@ function lonLat(lon, lat) {
 }
 function showReadout(dir, landmark = null) {
   const s = planet.sample(dir), el = $('readout');
+  s.height = tiles.heightAt(dir);
   U.pick.value.copy(dir); U.pickOn.value = 1;
   const ground = s.height >= 0 ? `海拔 <b>${fmt(Math.round(s.height))} m</b>` : `水深 <b>${fmt(Math.round(-s.height))} m</b>`;
   const top = Object.entries(s.habitat).sort((a, b) => b[1] - a[1])[0];
@@ -245,13 +256,27 @@ setMode(hash ? 'flora' : 'planet');
 renderer.compile(planet.scene, planet.camera);
 if (vol.supported) { vol.ensure(); for (const s of [vol.depthScene, vol.marchScene, vol.accumScene, vol.compScene]) renderer.compile(s, planet.camera); }
 $('loading').style.display = 'none';
-const camDir = new THREE.Vector3(), w = new THREE.Vector3();
+const camDir = new THREE.Vector3(), w = new THREE.Vector3(), size = new THREE.Vector2(), under = new THREE.Vector3();
+// the ground straight under the camera (as drawn, exaggerated), in planet radii: the
+// orbit keeps above it and the near plane follows it
+let lastUnder = null;
+function groundUnder() {
+  under.copy(planet.uniforms.camPos.value);
+  const d = under.length(); under.normalize();
+  const alt = Math.max(d - (planet.ground ?? 1), 1e-6) * meta.radius;
+  if (lastUnder && lastUnder.dir.distanceToSquared(under) < 1e-14 && Math.abs(lastUnder.alt / alt - 1) < 0.5) return;
+  const h = Math.max(0, tiles.heightAt(under, Math.max(1, alt * 0.05)));
+  planet.ground = 1 + h * planet.uniforms.exag.value / meta.radius;
+  lastUnder = { dir: under.clone(), alt };
+}
 let last = performance.now();
 renderer.setAnimationLoop(() => {
   const now = performance.now(), dt = Math.min(0.1, (now - last) / 1000); last = now;
   if (mode === 'planet') {
     orbit.update(dt);
     planet.update(dt, { spinRate: $('opt-spin').checked ? Math.PI * 2 / 90 : 0, cloudRate: 0.0005 });
+    groundUnder();
+    tiles.update(planet.camera, planet.uniforms.exag.value, renderer.getDrawingBufferSize(size).y);
     renderer.shadowMap.enabled = false;
     // the flat deck hands over to the volume as the camera comes in
     const va = volAmount();

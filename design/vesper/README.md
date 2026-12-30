@@ -97,18 +97,37 @@ loading screen says why.
   - Cost: the march runs at ½ (中) or ¾ (高) resolution with per-frame jitter. A temporal pass
     reprojects and blends earlier frames, clamping history to the current neighbourhood.
   - It needs `EXT_color_buffer_float`. Without it the flat deck stays.
-  - `?vdebug=alpha` or `?vdebug=depth` shows the cloud opacity or the terrain-distance pass. Landmark labels fly the camera to
-  each place. Clicking the ground reads out height and the five plant densities there. The
+  - `?vdebug=alpha` or `?vdebug=depth` shows the cloud opacity or the terrain-distance pass.
+- **近地地形** (`src/vesper/viewer/terrain-tiles.js`, `terrain-field.js`, `terrain-worker.js`): the
+  maps are ~3.3 km a pixel, so close up the ground is computed live instead.
+  - `design/vesper/viewer/terrain.json` + `terrain.bin` (~2.4 MB) are the game's own grid snapshot
+    of the height field (the one it hands its terrain workers) plus the palette. Workers rebuild
+    the `TerrainHeightField` from it in ~1 ms and give exactly `Planet.height` and
+    `Planet.colorAt` (the test checks both).
+  - The ground near the camera is a quadtree of 64×64 tiles on a cube sphere, levels 3–16
+    (3.3 km down to 0.4 m between vertices). A tile splits once a vertex spacing covers more
+    than 3 screen pixels (`?tilepx=` changes that). Coarse levels load first. A level is only
+    replaced once all its visible children are ready. Skirts hide the cracks.
+  - The globe is drawn only where no tile is (a stencil bit), so the two never fight.
+  - Only relief as coarse as the maps is exaggerated. Finer relief stays true, so a river bank
+    stays a bank, not a ×3 cliff.
+  - The globe is a cube sphere now, and its relief shading samples along the sphere itself, so
+    nothing pinches at the poles.
+  - The camera comes down to 25 m above the ground. Zoom works on height, the view tips toward
+    the horizon below ~40 km, and the near plane follows the height. Below ~50 km a sky replaces
+    the air shell's glow, and the sea-fog sheets fade out near the camera.
+  - Labels fly the camera to each place. Clicking the ground reads out height and the five plant densities there. The
   habitat overlay can show each species on its own.
 - **植物:** the five generators run live in a worker. Every parameter has a slider, there are
   seed presets plus a random seed, and switches for roots, dew and the light LOD. The GLB button
   downloads the current plant.
 
-Rebake the maps after changing the chart, palette or habitat rules. It takes about 15 minutes on
-2 threads:
+Rebake the maps after changing the chart, palette or habitat rules. The maps take about 15 minutes on
+2 threads, and the terrain snapshot takes a few seconds:
 
 ```
 node tools/vesper/bake-viewer.js --w 2048 --hw 1024 --threads 2
+node tools/vesper/bake-terrain.js
 ```
 
 ## Tools

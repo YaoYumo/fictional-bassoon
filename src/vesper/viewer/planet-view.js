@@ -4,6 +4,7 @@
 // north = +y). It is tilted by the axial tilt and spun about its own y axis.
 import * as THREE from 'three';
 import { CLOUD_GLSL, climate } from './clouds.js';
+import { faceDir } from './terrain-field.js';
 
 const MAPS = 'design/vesper/viewer/', SOURCE = 'design/vesper/source/';
 export const TINTS = { copperCoil: '#e6782a', windHarp: '#3cdcaa', tidalVane: '#ffd63c', frostWeave: '#c03cd0', saltWindow: '#ffffff' };
@@ -41,6 +42,24 @@ const PLANET_VS = /* glsl */`
   }
 `;
 
+// A tile of the ground near the camera (terrain-tiles.js): its own heights,
+// colours and slopes, computed by the game's own field. Positions come
+// relative to the tile's centre so that single precision holds a metre.
+const TILE_VS = /* glsl */`
+  attribute vec3 tdir, tgrad, tgradc; attribute float th, thc, tskirt; attribute vec4 trgb;
+  uniform float exag, radiusM;
+  varying vec3 vDir, vPos, vAlbedo, vNormal; varying float vH;
+  vec3 linear(vec3 c) { return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(0.04045, c)); }
+  void main() {
+    // exaggerate the relief as coarse as the globe's maps, and only that
+    float up = th < 0.0 ? 0.0 : th + max(thc, 0.0) * (exag - 1.0);
+    float lift = (up - tskirt * exag) / radiusM;
+    vDir = tdir; vPos = tdir * (1.0 + lift); vH = th; vAlbedo = linear(trgb.rgb);
+    vNormal = th < 0.0 ? tdir : normalize(tdir - tgrad - (thc > 0.0 ? tgradc * (exag - 1.0) : vec3(0.0)));
+    gl_Position = projectionMatrix * modelViewMatrix * vec4(position + tdir * lift, 1.0);
+  }
+`;
+
 const PLANET_FS = /* glsl */`
   ${COMMON}
   ${CLOUD_GLSL}
@@ -51,26 +70,39 @@ const PLANET_FS = /* glsl */`
   uniform vec3 tint0, tint1, tint2, tint3, tint4;
   uniform vec3 pick; uniform float pickOn, pickR;
   varying vec3 vDir, vPos;
+  #ifdef TILE
+  varying vec3 vAlbedo, vNormal; varying float vH;
+  #endif
   const vec3 SKY = vec3(0.30, 0.56, 1.0), SUN = vec3(1.0, 0.96, 0.9);
+  float heightOf(vec3 d) {
+    vec2 uv = vec2(atan(d.x, d.z) / (2.0 * PI) + 0.5, asin(clamp(d.y, -1.0, 1.0)) / PI + 0.5);
+    return max(textureLod(heightMap, uv, 0.0).r, 0.0);
+  }
 
   void main() {
     vec3 d = normalize(vDir);
     Look l = lookOf(d);
+    float lat = asin(clamp(d.y, -1.0, 1.0)), lon = atan(d.x, d.z);
+  #ifdef TILE
+    vec3 albedo = vAlbedo; float h = vH;
+    vec3 n = h < 0.0 ? d : normalize(vNormal);
+  #else
     vec3 albedo = look(albedoMap, l).rgb;
     float h = look(heightMap, l).r;
-    // the slope from the heights about: a footprint's worth apart, never less than a texel
-    float su = max(1.0 / texW, max(abs(l.dx.x), abs(l.dy.x))), sv = max(1.0 / texH, max(abs(l.dx.y), abs(l.dy.y)));
-    float hE = max(lookAt(heightMap, l, vec2(su, 0)).r, 0.0), hW = max(lookAt(heightMap, l, vec2(-su, 0)).r, 0.0);
-    float hN = max(lookAt(heightMap, l, vec2(0, sv)).r, 0.0), hS = max(lookAt(heightMap, l, vec2(0, -sv)).r, 0.0);
-    float lat = asin(clamp(d.y, -1.0, 1.0)), lon = atan(d.x, d.z);
-    vec3 east = vec3(cos(lon), 0.0, -sin(lon)), north = vec3(-sin(lat) * sin(lon), cos(lat), -sin(lat) * cos(lon));
-    float dE = 2.0 * PI * radiusM * max(cos(lat), 0.02) * su, dN = PI * radiusM * sv;
-    vec3 n = h < 0.0 ? d : normalize(d - relief * ((hE - hW) / (2.0 * dE) * east + (hN - hS) / (2.0 * dN) * north));
+    // the slope from the heights about, a footprint apart (never less than a
+    // texel) along two directions on the sphere itself: no pinch at the poles
+    float eps = max(PI / texH, footprint(l, lat) * 0.7);
+    vec3 t1 = normalize(cross(abs(d.y) < 0.9 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0), d)), t2 = cross(d, t1);
+    float g1 = heightOf(normalize(d + t1 * eps)) - heightOf(normalize(d - t1 * eps));
+    float g2 = heightOf(normalize(d + t2 * eps)) - heightOf(normalize(d - t2 * eps));
+    vec3 n = h < 0.0 ? d : normalize(d - relief * (g1 * t1 + g2 * t2) / (2.0 * eps * radiusM));
+  #endif
 
     vec3 v = normalize(camPos - vPos);
     float day = smoothstep(-0.10, 0.25, dot(d, sunDir));
     float nl = max(dot(n, sunDir), 0.0) * smoothstep(-0.05, 0.12, dot(d, sunDir));
-    vec3 col = albedo * (SUN * nl * 2.1 + SKY * 0.05 * day + vec3(0.004));
+    // the sky's own light, most on ground that faces up into it
+    vec3 col = albedo * (SUN * nl * 2.1 + SKY * (0.05 + 0.07 * max(dot(n, d), 0.0)) * day + vec3(0.004));
     if (h < 0.0) {
       // open water: the sun's glint and the sky off the sea
       vec3 hv = normalize(sunDir + v); float nh = max(dot(d, hv), 0.0);
@@ -88,6 +120,8 @@ const PLANET_FS = /* glsl */`
       float shape = fogK * clamp(cover, 0.0, 1.4) * (0.75 + 1.4 * lobes) + fine * 0.06;
       float fog = smoothstep(0.27, 0.46, shape) * (0.44 + 0.35 * fine);
       vec3 fogCol = vec3(0.84, 0.88, 0.92) * (0.95 + 0.6 * fine) * (SUN * max(mu, 0.0) * smoothstep(-0.05, 0.15, mu) * 1.55 + SKY * 0.06 * day + vec3(0.004));
+      // a sheet seen from above: close by, the camera is down among it, not over it
+      fog *= smoothstep(0.01, 0.05, length(camPos - vPos));
       col = mix(col, fogCol, clamp(fog, 0.0, 0.9));
       // the clouds' shadows, cast down-sun from the cloud deck
       vec3 sunT = sunDir - d * mu;
@@ -95,8 +129,11 @@ const PLANET_FS = /* glsl */`
       Look lc = lookOf(cd); float latc = asin(clamp(cd.y, -1.0, 1.0));
       col *= 1.0 - 0.62 * cloudDensity(cloudField(lc, latc), cd, px, 2);
     }
-    // the air along the limb
-    col += SKY * pow(1.0 - max(dot(d, v), 0.0), 3.0) * 0.55 * smoothstep(-0.25, 0.45, dot(d, sunDir));
+    // the air between: the path through a thin shell of it toward the camera,
+    // long at the limb, short straight down, and only as long as the way there
+    // when close to the ground
+    float path = min(length(camPos - vPos), 0.012 / max(dot(d, v), 0.03));
+    col += SKY * (1.0 - exp(-pow(path / 0.1, 1.42))) * 0.55 * smoothstep(-0.25, 0.45, dot(d, sunDir));
     if (habOn > 0.0) {
       vec3 a = look(habA, l).rgb * habMaskA; vec2 b = look(habB, l).rg * habMaskB;
       float lit = 0.35 + 0.65 * max(nl, 0.0);
@@ -166,11 +203,55 @@ const AIR_VS = /* glsl */`
   void main() { vN = normalize(normalMatrix * normal); vW = normalize(mat3(modelMatrix) * normal); gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }
 `;
 const AIR_FS = /* glsl */`
-  uniform vec3 sunWorld; varying vec3 vN, vW;
+  uniform vec3 sunWorld; uniform float fade; varying vec3 vN, vW;
   void main() {
     float i = pow(clamp(0.66 - dot(vN, vec3(0.0, 0.0, 1.0)), 0.0, 1.0), 3.5);
     float lit = smoothstep(-0.35, 0.5, dot(vW, sunWorld));
-    gl_FragColor = vec4(vec3(0.32, 0.6, 1.0) * i * lit * 2.2, 1.0);
+    gl_FragColor = vec4(vec3(0.32, 0.6, 1.0) * i * lit * 2.2 * fade, 1.0);
+    #include <tonemapping_fragment>
+    #include <colorspace_fragment>
+  }
+`;
+
+// A sphere from the six faces of a cube: cells of nearly one size everywhere,
+// where a latitude-longitude sphere crowds a fan of slivers into each pole
+function cubeSphere(n) {
+  const pos = new Float32Array(6 * (n + 1) * (n + 1) * 3), idx = [], d = {};
+  let v = 0;
+  for (let f = 0; f < 6; f++) {
+    const base = v;
+    for (let j = 0; j <= n; j++) for (let i = 0; i <= n; i++) {
+      faceDir(f, -1 + 2 * i / n, -1 + 2 * j / n, d);
+      pos[3 * v] = d.x; pos[3 * v + 1] = d.y; pos[3 * v + 2] = d.z; v++;
+    }
+    for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
+      const a = base + j * (n + 1) + i, b = a + 1, c = a + n + 1, e = c + 1;
+      idx.push(a, b, e, a, e, c);
+    }
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  g.setIndex(new THREE.BufferAttribute(v > 65535 ? new Uint32Array(idx) : new Uint16Array(idx), 1));
+  g.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 1.04);
+  return g;
+}
+
+// The sky from low down (the glow of the air shell above is for seeing the
+// planet from outside): blue overhead, paler to the horizon, the sun in it
+const SKY_VS = /* glsl */`
+  varying vec3 vW;
+  void main() { vW = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }
+`;
+const SKY_FS = /* glsl */`
+  uniform vec3 up, sunWorld; uniform float amount; varying vec3 vW;
+  void main() {
+    vec3 v = normalize(vW); float e = dot(v, up), mu = dot(up, sunWorld), day = smoothstep(-0.12, 0.25, mu);
+    vec3 sunCol = mix(vec3(1.0, 0.55, 0.3), vec3(1.0, 0.95, 0.88), smoothstep(0.0, 0.35, mu));
+    vec3 c = mix(vec3(0.62, 0.72, 0.86), vec3(0.10, 0.24, 0.58), pow(clamp(e, 0.0, 1.0), 0.45)) * day;
+    float s = max(dot(v, sunWorld), 0.0);
+    c += sunCol * (pow(s, 6.0) * 0.25 + pow(s, 900.0) * 12.0) * day;
+    c = mix(c, vec3(0.62, 0.72, 0.86) * day * 0.8, smoothstep(0.0, -0.15, e));
+    gl_FragColor = vec4(c * amount, 1.0);
     #include <tonemapping_fragment>
     #include <colorspace_fragment>
   }
@@ -251,22 +332,34 @@ export class PlanetView {
       tint0: { value: tint('copperCoil') }, tint1: { value: tint('windHarp') }, tint2: { value: tint('tidalVane') }, tint3: { value: tint('frostWeave') }, tint4: { value: tint('saltWindow') },
       pick: { value: new THREE.Vector3(0, 0, 1) }, pickOn: { value: 0 }, pickR: { value: 0.012 },
     };
-    const planet = new THREE.Mesh(new THREE.SphereGeometry(1, 768, 384),
-      new THREE.ShaderMaterial({ uniforms: this.uniforms, vertexShader: PLANET_VS, fragmentShader: PLANET_FS }));
+    // the globe, drawn only where no tile of the near ground is (stencil bit 1)
+    const planet = new THREE.Mesh(cubeSphere(176), new THREE.ShaderMaterial({
+      uniforms: this.uniforms, vertexShader: PLANET_VS, fragmentShader: PLANET_FS,
+      stencilWrite: true, stencilRef: 1, stencilFunc: THREE.NotEqualStencilFunc, stencilWriteMask: 0,
+      stencilFail: THREE.KeepStencilOp, stencilZFail: THREE.KeepStencilOp, stencilZPass: THREE.KeepStencilOp,
+    }));
     this.spin.add(planet); this.planet = planet;
+    this.tileMaterial = new THREE.ShaderMaterial({
+      uniforms: this.uniforms, vertexShader: TILE_VS, fragmentShader: PLANET_FS, defines: { TILE: '' },
+      stencilWrite: true, stencilRef: 1, stencilFunc: THREE.AlwaysStencilFunc,
+      stencilFail: THREE.KeepStencilOp, stencilZFail: THREE.KeepStencilOp, stencilZPass: THREE.ReplaceStencilOp,
+    });
 
     const U = this.uniforms;
     this.cloudUniforms = { cloudMap: U.cloudMap, climateMap: U.climateMap, sunDir: U.sunDir, camPos: U.camPos, cloudShift: U.cloudShift, cloudTime: U.cloudTime, cover: U.cover, opacity: { value: 0.95 }, cloudR: { value: 1 } };
-    this.clouds = new THREE.Mesh(new THREE.SphereGeometry(1, 256, 128),
+    this.clouds = new THREE.Mesh(cubeSphere(112),
       new THREE.ShaderMaterial({ uniforms: this.cloudUniforms, vertexShader: CLOUD_VS, fragmentShader: CLOUD_FS, transparent: true, depthWrite: false }));
     this.spin.add(this.clouds);
 
-    this.airUniforms = { sunWorld: { value: this.sun } };
+    this.airUniforms = { sunWorld: { value: this.sun }, fade: { value: 1 } };
     this.air = new THREE.Mesh(new THREE.SphereGeometry(1.045, 128, 64),
       new THREE.ShaderMaterial({ uniforms: this.airUniforms, vertexShader: AIR_VS, fragmentShader: AIR_FS, side: THREE.BackSide, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false }));
     this.tilt.add(this.air);
 
-    this.scene.add(this.stars());
+    this.starField = this.stars(); this.scene.add(this.starField);
+    this.skyUniforms = { up: { value: new THREE.Vector3(0, 1, 0) }, sunWorld: { value: this.sun }, amount: { value: 0 } };
+    this.sky = new THREE.Mesh(new THREE.SphereGeometry(1, 48, 24), new THREE.ShaderMaterial({ uniforms: this.skyUniforms, vertexShader: SKY_VS, fragmentShader: SKY_FS, side: THREE.BackSide, depthWrite: false, depthTest: false }));
+    this.sky.renderOrder = -10; this.sky.frustumCulled = false; this.sky.visible = false; this.scene.add(this.sky);
     this.tilt.rotation.z = meta.axialTilt;
     this.setExag(3);
     onProgress(1, 'shaders');
@@ -326,6 +419,22 @@ export class PlanetView {
     const inv = new THREE.Matrix4().copy(this.spin.matrixWorld).invert();
     this.uniforms.sunDir.value.copy(this.sun).transformDirection(inv);
     this.uniforms.camPos.value.copy(this.camera.position).applyMatrix4(inv);
+    // near and far to suit the height: a few metres up, the near plane must come in with the camera
+    const d = this.camera.position.length(), alt = Math.max(d - (this.ground ?? 1), 1e-6);
+    const near = THREE.MathUtils.clamp(alt * 0.3, 2e-6, 0.002), far = d + 1.2;
+    if (Math.abs(near / this.camera.near - 1) > 0.05 || Math.abs(far / this.camera.far - 1) > 0.05) {
+      this.camera.near = near; this.camera.far = far; this.camera.updateProjectionMatrix();
+    }
+    // the stars ride with the camera, just inside the far plane
+    this.starField.position.copy(this.camera.position); this.starField.scale.setScalar(far * 0.9 / 60);
+    this.starField.updateMatrixWorld();
+    // inside the air: the sky comes up as the shell's glow goes
+    const inAir = 1 - THREE.MathUtils.smoothstep(alt, 0.006, 0.05);
+    this.airUniforms.fade.value = THREE.MathUtils.smoothstep(d, 1.05, 1.09);
+    this.skyUniforms.amount.value = inAir; this.sky.visible = inAir > 0.002;
+    this.skyUniforms.up.value.copy(this.camera.position).normalize();
+    this.sky.position.copy(this.camera.position); this.sky.scale.setScalar(far * 0.8); this.sky.updateMatrixWorld();
+    this.starField.material.opacity = 1 - inAir; this.starField.material.transparent = inAir > 0;
   }
   render() { this.renderer.render(this.scene, this.camera); }
 }
