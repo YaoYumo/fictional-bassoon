@@ -83,7 +83,21 @@ loading screen says why.
   windward coasts below ~1,050 m, as lobed translucent sheets under the cloud deck. The swirls drift
   with a two-phase flow, so they never smear. Fine noise erodes the cloud edges up close. The cloud
   tops are lit from the density's slope and shade each other toward the sun. They go warm at the
-  terminator. The deck (tops ~5.5 km) rises with the terrain exaggeration and casts shadows down-sun. Landmark labels fly the camera to
+  terminator. The deck (tops ~5.5 km) rises with the terrain exaggeration and casts shadows down-sun.
+- **体积云** (`src/vesper/viewer/volume-clouds.js`): when the camera comes within about 3 radii
+  of the centre, the flat deck fades into ray-marched clouds. This is the 「体积云」 setting:
+  自动, 总是 or 关.
+  - The clouds sit in a shell 1.5–9 km up, raised with the exaggeration.
+  - Coverage is the same field as the flat deck, so the hand-over keeps the shapes.
+  - Inside a column the shape comes from a tiling Perlin-Worley volume (`noise3d.js`, 64³, made
+    in ~1 s at load), eroded by finer Worley noise. Fuller columns tower higher.
+  - Each sample is lit by a short march toward the sun, with a two-lobe Henyey-Greenstein phase,
+    a multiple-scattering term, sky light and the planet's shadow (sunset colour at the
+    terminator). A small depth pass lets the peaks cut into the clouds.
+  - Cost: the march runs at ½ (中) or ¾ (高) resolution with per-frame jitter. A temporal pass
+    reprojects and blends earlier frames, clamping history to the current neighbourhood.
+  - It needs `EXT_color_buffer_float`. Without it the flat deck stays.
+  - `?vdebug=alpha` or `?vdebug=depth` shows the cloud opacity or the terrain-distance pass. Landmark labels fly the camera to
   each place. Clicking the ground reads out height and the five plant densities there. The
   habitat overlay can show each species on its own.
 - **植物:** the five generators run live in a worker. Every parameter has a slider, there are

@@ -151,6 +151,17 @@ export const CLOUD_GLSL = /* glsl */`
     float c = swirls(l, lat), k = textureGrad(climateMap, l.uv, l.dx, l.dy).r;
     return c * mix(0.45, 1.45, k) * cover;
   }
+  // the same at an explicit mip level, for the ray marcher (no derivatives inside a loop)
+  float swirlsAt(vec2 uv0, float lat, float lod) {
+    float t = cloudTime * 0.012;
+    float p0 = fract(t), p1 = fract(t + 0.5), w0 = 1.0 - abs(2.0 * p0 - 1.0);
+    vec2 flow = vec2(zonal(lat) * 0.022, 0.0), uv = uv0 + vec2(cloudShift, 0.0);
+    return mix(textureLod(cloudMap, uv - flow * (p1 - 0.5), lod).r, textureLod(cloudMap, uv - flow * (p0 - 0.5), lod).r, w0);
+  }
+  float cloudFieldAt(vec2 uv, float lat, float lod) {
+    // the climate map is 6x coarser than the swirl map
+    return swirlsAt(uv, lat, lod) * mix(0.45, 1.45, textureLod(climateMap, uv, max(lod - 2.58, 0.0)).r) * cover;
+  }
   float cloudDensity(float field, vec3 d, float px, int octaves) {
     float n = fbm(d * 70.0 + vec3(0.0, cloudTime * 0.004, 0.0), octaves, px * 70.0);
     float e = field + n * (0.5 - 0.2 * clamp(field, 0.0, 1.0));

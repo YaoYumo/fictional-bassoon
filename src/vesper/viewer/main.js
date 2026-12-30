@@ -7,6 +7,7 @@ import * as THREE from 'three';
 import { Orbit } from './orbit.js';
 import { PlanetView, TINTS } from './planet-view.js';
 import { FloraView } from './flora-view.js';
+import { VolumeClouds } from './volume-clouds.js';
 import { FLORA } from '../flora/index.js';
 
 const $ = (id) => document.getElementById(id);
@@ -43,8 +44,12 @@ addEventListener('resize', resize); resize();
 // ---------------------------------------------------------------- planet
 try {
   await planet.load((f, what) => { $('meter').style.width = `${Math.round(f * 100)}%`; if (what) $('loading-text').textContent = `读取 ${what.split('/').pop()}…`; });
-  $('loading-text').textContent = '编译着色器…';
 } catch (e) { window.vesperFail?.(e.stack || e.message || e); throw e; }
+$('loading-text').textContent = '生成云体噪声…';
+await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+const vol = new VolumeClouds(renderer, planet);
+window.vesper = { planet, vol, THREE };   // for poking at from the console
+$('loading-text').textContent = '编译着色器…';
 const meta = planet.meta;
 $('facts').textContent = [
   `半径 ${fmt(meta.radius / 1000)} km`, `重力 ${meta.gravity.toFixed(2)} g`, `一天 ${meta.rotationPeriodHours} h`,
@@ -81,7 +86,16 @@ function setSun(deg) {
 }
 
 const U = planet.uniforms, bind = (id, fn) => { const el = $(id); const go = () => fn(el); el.addEventListener('input', go); go(); };
-bind('opt-clouds', (el) => { planet.clouds.visible = el.checked; U.cloudShadow.value = el.checked ? 1 : 0; });
+bind('opt-clouds', (el) => { U.cloudShadow.value = el.checked ? 1 : 0; });
+bind('opt-vol', (el) => { $('vol-note').textContent = !vol.supported ? '这块显卡/浏览器不支持浮点渲染目标，只能用平面云。' : el.value === 'auto' ? '拉近到约 3 个星球半径以内时渐变成体积云，远处用平面云。' : ''; });
+bind('opt-volq', (el) => vol.setQuality(el.value));
+// how much of the cloud is drawn as a volume: near the planet, or always, or never
+function volAmount() {
+  const mode = $('opt-vol').value;
+  if (!vol.supported || mode === 'off' || !$('opt-clouds').checked) return 0;
+  if (mode === 'on') return 1;
+  return 1 - THREE.MathUtils.smoothstep(planet.camera.position.length(), 2.2, 3.0);
+}
 bind('opt-air', (el) => { planet.air.visible = el.checked; });
 bind('opt-labels', (el) => { $('labels').style.display = el.checked ? '' : 'none'; });
 bind('opt-exag', (el) => { planet.setExag(Number(el.value)); $('v-exag').textContent = `×${el.value}`; });
@@ -229,6 +243,7 @@ setMode(hash ? 'flora' : 'planet');
 // ---------------------------------------------------------------- loop
 // the first frame compiles the planet's shaders: only then take the cover away
 renderer.compile(planet.scene, planet.camera);
+if (vol.supported) { vol.ensure(); for (const s of [vol.depthScene, vol.marchScene, vol.accumScene, vol.compScene]) renderer.compile(s, planet.camera); }
 $('loading').style.display = 'none';
 const camDir = new THREE.Vector3(), w = new THREE.Vector3();
 let last = performance.now();
@@ -238,7 +253,12 @@ renderer.setAnimationLoop(() => {
     orbit.update(dt);
     planet.update(dt, { spinRate: $('opt-spin').checked ? Math.PI * 2 / 90 : 0, cloudRate: 0.0005 });
     renderer.shadowMap.enabled = false;
+    // the flat deck hands over to the volume as the camera comes in
+    const va = volAmount();
+    planet.clouds.visible = $('opt-clouds').checked && va < 0.999;
+    planet.cloudUniforms.opacity.value = 0.95 * (1 - va);
     planet.render();
+    vol.render(planet.camera, va);
     if ($('opt-labels').checked) {
       camDir.copy(planet.camera.position).normalize();
       for (const m of LANDMARKS) {
