@@ -73,8 +73,17 @@ loading screen says why.
 
 - **星球:** the globe is drawn from maps that `tools/vesper/bake-viewer.js` bakes out of the game's
   `Planet`: `albedo.png`, a 16-bit `height.png`, two habitat maps and `maps.json`, all in
-  `design/vesper/viewer/`. It has clouds (`source/clouds.png`), air, sun glint on open water, and
-  sliders for terrain exaggeration, relief shading and the sun. Landmark labels fly the camera to
+  `design/vesper/viewer/`. It has air, sun glint on open water, and sliders for terrain
+  exaggeration (default ×3), cloud cover, relief shading and the sun.
+- **云与雾:** the swirl pattern is `source/clouds.png`. Where clouds may gather is worked out at load
+  time from the heights (`src/vesper/viewer/clouds.js`). Air rides the zonal winds: westerlies from
+  ~12° to ~60°, a narrow band of easterly trades at the equator, and weak polar easterlies. It takes
+  up water over the sea, rains out on windward slopes and sinks dry in the lee. So the west breach
+  feeds the ring sea, and the 白脊盐原 lies under clear sky. Low sea fog lies on sheltered water and
+  windward coasts below ~1,050 m, as lobed translucent sheets under the cloud deck. The swirls drift
+  with a two-phase flow, so they never smear. Fine noise erodes the cloud edges up close. The cloud
+  tops are lit from the density's slope and shade each other toward the sun. They go warm at the
+  terminator. The deck (tops ~5.5 km) rises with the terrain exaggeration and casts shadows down-sun. Landmark labels fly the camera to
   each place. Clicking the ground reads out height and the five plant densities there. The
   habitat overlay can show each species on its own.
 - **植物:** the five generators run live in a worker. Every parameter has a slider, there are

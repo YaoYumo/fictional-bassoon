@@ -84,7 +84,8 @@ const U = planet.uniforms, bind = (id, fn) => { const el = $(id); const go = () 
 bind('opt-clouds', (el) => { planet.clouds.visible = el.checked; U.cloudShadow.value = el.checked ? 1 : 0; });
 bind('opt-air', (el) => { planet.air.visible = el.checked; });
 bind('opt-labels', (el) => { $('labels').style.display = el.checked ? '' : 'none'; });
-bind('opt-exag', (el) => { U.exag.value = Number(el.value); $('v-exag').textContent = `×${el.value}`; });
+bind('opt-exag', (el) => { planet.setExag(Number(el.value)); $('v-exag').textContent = `×${el.value}`; });
+bind('opt-cover', (el) => { U.cover.value = Number(el.value); $('v-cover').textContent = `${Math.round(el.value * 100)}%`; });
 bind('opt-relief', (el) => { U.relief.value = Number(el.value); $('v-relief').textContent = el.value; });
 bind('opt-sun', (el) => setSun(Number(el.value)));
 const habMask = {};
@@ -235,7 +236,7 @@ renderer.setAnimationLoop(() => {
   const now = performance.now(), dt = Math.min(0.1, (now - last) / 1000); last = now;
   if (mode === 'planet') {
     orbit.update(dt);
-    planet.update(dt, { spinRate: $('opt-spin').checked ? Math.PI * 2 / 90 : 0, cloudRate: 0.0012 });
+    planet.update(dt, { spinRate: $('opt-spin').checked ? Math.PI * 2 / 90 : 0, cloudRate: 0.0005 });
     renderer.shadowMap.enabled = false;
     planet.render();
     if ($('opt-labels').checked) {
