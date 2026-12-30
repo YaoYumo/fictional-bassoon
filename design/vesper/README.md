@@ -62,6 +62,29 @@ lamina, heart/bark/crust, roots and water. `lod: 1` gives a light version of eac
 
 `raster.js` is the viewer's software renderer. `glb.js` exports binary glTF.
 
+## Viewer (`/vesper.html`)
+
+The viewer shows the planet and its plants on their own, in WebGL2, with no WebGPU and no game.
+Start the dev server (`npm run dev:preview`) and open `/vesper.html`; `/vesper.html#flora=windHarp`
+opens one plant directly.
+
+- **星球:** the globe is drawn from maps that `tools/vesper/bake-viewer.js` bakes out of the game's
+  `Planet`: `albedo.png`, a 16-bit `height.png`, two habitat maps and `maps.json`, all in
+  `design/vesper/viewer/`. It has clouds (`source/clouds.png`), air, sun glint on open water, and
+  sliders for terrain exaggeration, relief shading and the sun. Landmark labels fly the camera to
+  each place. Clicking the ground reads out height and the five plant densities there. The
+  habitat overlay can show each species on its own.
+- **植物:** the five generators run live in a worker. Every parameter has a slider, there are
+  seed presets plus a random seed, and switches for roots, dew and the light LOD. The GLB button
+  downloads the current plant.
+
+Rebake the maps after changing the chart, palette or habitat rules. It takes about 15 minutes on
+2 threads:
+
+```
+node tools/vesper/bake-viewer.js --w 2048 --hw 1024 --threads 2
+```
+
 ## Tools
 
 ```

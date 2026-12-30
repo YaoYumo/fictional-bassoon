@@ -1,0 +1,111 @@
+{
+ "generator": "tools/vesper/bake-viewer.js",
+ "width": 2048,
+ "height": 1024,
+ "habitatWidth": 1024,
+ "habitatHeight": 512,
+ "heightRange": [
+  -12000,
+  12000
+ ],
+ "heightSeen": [
+  -3953,
+  9674
+ ],
+ "seaLevel": 0,
+ "radius": 1062000,
+ "gravity": 0.17,
+ "name": "潮痕",
+ "nameEn": "Vesper",
+ "rotationPeriodHours": 31,
+ "axialTilt": 0.33,
+ "basin": {
+  "latDeg": 15.94,
+  "lonDeg": -0.4,
+  "radiusKm": 313,
+  "breach": "west",
+  "radiusRad": 0.29500000000000004
+ },
+ "saltBasin": {
+  "latDeg": 16.8,
+  "lonDeg": 70.9,
+  "name": "白脊盐原"
+ },
+ "shares": {
+  "land": 0.5141201633205434,
+  "salt": 0.014079393652164141,
+  "underIce": 0.023253364146066793
+ },
+ "tide": {
+  "range": 3.4,
+  "spring": 4.6,
+  "periodHours": 15.5
+ },
+ "species": [
+  {
+   "id": "copperCoil",
+   "zh": "铜卷叶",
+   "en": "Copper Coil",
+   "size": [
+    0.15,
+    0.3
+   ],
+   "map": [
+    "a",
+    0
+   ]
+  },
+  {
+   "id": "windHarp",
+   "zh": "风梳木",
+   "en": "Wind Harp",
+   "size": [
+    3,
+    5
+   ],
+   "map": [
+    "a",
+    1
+   ]
+  },
+  {
+   "id": "tidalVane",
+   "zh": "潮扇",
+   "en": "Tidal Vane",
+   "size": [
+    0.12,
+    0.22
+   ],
+   "map": [
+    "a",
+    2
+   ]
+  },
+  {
+   "id": "frostWeave",
+   "zh": "霜绒毯",
+   "en": "Frost Weave",
+   "size": [
+    0.02,
+    0.03
+   ],
+   "map": [
+    "b",
+    0
+   ]
+  },
+  {
+   "id": "saltWindow",
+   "zh": "盐窗囊",
+   "en": "Salt Window",
+   "size": [
+    0.05,
+    0.12
+   ],
+   "map": [
+    "b",
+    1
+   ]
+  }
+ ]
+}

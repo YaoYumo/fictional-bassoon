@@ -18,4 +18,4 @@ http.createServer((req, res) => {
   });
   up.on('error', (e) => { res.writeHead(502); res.end(String(e)); });
   req.pipe(up);
-}).listen(port, '0.0.0.0', () => console.log(`深空 dev preview → http://0.0.0.0:${port} (static server on 127.0.0.1:${inner})`));
+}).listen(port, '0.0.0.0', () => console.log(`深空 dev preview → http://0.0.0.0:${port}  ·  潮痕 Vesper viewer → /vesper.html  (static server on 127.0.0.1:${inner})`));

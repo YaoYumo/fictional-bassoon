@@ -1,0 +1,251 @@
+// 潮痕 · Vesper on its own: the planet from orbit and its five plants, in
+// WebGL2. No WebGPU and no game. The planet is drawn from maps baked out of
+// the game's Planet (tools/vesper/bake-viewer.js); the plants are built live
+// by their generators. Open /vesper.html on the dev server
+// (npm run dev:preview).
+import * as THREE from 'three';
+import { Orbit } from './orbit.js';
+import { PlanetView, TINTS } from './planet-view.js';
+import { FloraView } from './flora-view.js';
+import { FLORA } from '../flora/index.js';
+
+const $ = (id) => document.getElementById(id);
+const fmt = (n, d = 0) => n.toLocaleString('zh-CN', { maximumFractionDigits: d, minimumFractionDigits: d });
+
+const ABOUT = {
+  copperCoil: ['潮池上缘与雾林滴水的湿岩缝', '叶片随湿度舒展，干燥时收卷成螺旋。'],
+  windHarp: ['迎风坡 25–1,050 m 的海雾带', '扭绳主干弯向下风，爪根伸向上风；半透明叶带梳下雾水。'],
+  tidalVane: ['潮间带玄武岩台阶', '涨潮被水淹没时扇叶沿褶展开，退潮露出水面时合拢成纺锤。'],
+  frostWeave: ['雪线下缘与融水沟', '匍匐茎沿融水沟分枝；有融水处叶面酒红，干坡灰白卷曲。'],
+  saltWindow: ['盐壳裂隙', '只有顶端的琥珀色薄窗让光进去；渗水段饱满，旧水路干瘪。'],
+};
+const TOGGLES = { roots: '根系', dew: '露水 / 水膜', hairs: '银毛' };
+
+const canvas = $('view');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
+renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 1.0;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFShadowMap;
+
+const planet = new PlanetView(renderer), flora = new FloraView(renderer);
+const orbit = new Orbit(planet.camera, canvas, { distance: 3.2, min: 1.06, max: 9 });
+const plantOrbit = new Orbit(flora.camera, canvas, { distance: 1, yaw: 0.65, pitch: 0.28 });
+plantOrbit.enabled = false;
+let mode = 'planet';
+
+function resize() {
+  const w = innerWidth, h = innerHeight;
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 2)); renderer.setSize(w, h, false);
+  for (const c of [planet.camera, flora.camera]) { c.aspect = w / h; c.updateProjectionMatrix(); }
+}
+addEventListener('resize', resize); resize();
+
+// ---------------------------------------------------------------- planet
+await planet.load((f) => { $('meter').style.width = `${Math.round(f * 100)}%`; });
+const meta = planet.meta;
+$('facts').textContent = [
+  `半径 ${fmt(meta.radius / 1000)} km`, `重力 ${meta.gravity.toFixed(2)} g`, `一天 ${meta.rotationPeriodHours} h`,
+  `轴倾角 ${fmt(THREE.MathUtils.radToDeg(meta.axialTilt))}°`, `水域 ${fmt((1 - meta.shares.land + meta.shares.underIce) * 100)}%`,
+  `潮差 ${meta.tide.range} m（大潮 ${meta.tide.spring} m）`, `最高 ${fmt(meta.heightSeen[1])} m`,
+].join(' · ');
+
+const basin = meta.basin, rDeg = THREE.MathUtils.radToDeg(basin.radiusRad);
+const LANDMARKS = [
+  { name: '环海', note: `淹没的陨石坑，半径 ${basin.radiusKm} km`, lon: basin.lonDeg, lat: basin.latDeg },
+  { name: '西缺口', note: '坑壁的缺口，西风带着海雾由此进来', lon: basin.lonDeg - rDeg / Math.cos(THREE.MathUtils.degToRad(basin.latDeg)), lat: basin.latDeg },
+  { name: '白脊盐原', note: '东侧背风盆地的盐壳', lon: meta.saltBasin.lonDeg, lat: meta.saltBasin.latDeg },
+  { name: '南岸红滩', note: '南岸的红色沙滩', lon: -10, lat: -30 },
+  { name: '北极冰盖', note: '高纬的雪与冰架', lon: 0, lat: 84 },
+].map((m) => ({ ...m, dir: PlanetView.dirOf(m.lon, m.lat) }));
+for (const m of LANDMARKS) {
+  const el = document.createElement('div'); el.className = 'label'; el.textContent = m.name; el.title = m.note;
+  el.addEventListener('click', () => { orbit.face(planet.toWorld(m.dir), 1.9); showReadout(m.dir, m); });
+  $('labels').appendChild(el); m.el = el;
+}
+
+// start facing the drowned crater, the sun from the upper left
+planet.update(0);
+orbit.face(planet.toWorld(LANDMARKS[0].dir), 4.3); orbit.yaw = orbit.goal.yaw; orbit.pitch = orbit.goal.pitch;
+orbit.update(0);
+const sunBase = new THREE.Vector3().copy(planet.camera.position).normalize();
+{
+  const right = new THREE.Vector3().crossVectors(new THREE.Vector3(0, 1, 0), sunBase).normalize();
+  sunBase.addScaledVector(right, 0.95).add(new THREE.Vector3(0, 0.5, 0)).normalize();
+}
+function setSun(deg) {
+  planet.sun.copy(sunBase).applyAxisAngle(new THREE.Vector3(0, 1, 0), THREE.MathUtils.degToRad(deg));
+  $('v-sun').textContent = `${deg}°`;
+}
+
+const U = planet.uniforms, bind = (id, fn) => { const el = $(id); const go = () => fn(el); el.addEventListener('input', go); go(); };
+bind('opt-clouds', (el) => { planet.clouds.visible = el.checked; U.cloudShadow.value = el.checked ? 1 : 0; });
+bind('opt-air', (el) => { planet.air.visible = el.checked; });
+bind('opt-labels', (el) => { $('labels').style.display = el.checked ? '' : 'none'; });
+bind('opt-exag', (el) => { U.exag.value = Number(el.value); $('v-exag').textContent = `×${el.value}`; });
+bind('opt-relief', (el) => { U.relief.value = Number(el.value); $('v-relief').textContent = el.value; });
+bind('opt-sun', (el) => setSun(Number(el.value)));
+const habMask = {};
+for (const s of meta.species) {
+  habMask[s.id] = true;
+  const row = document.createElement('label'); row.className = 'row';
+  row.innerHTML = `<input type="checkbox" checked data-id="${s.id}" /><i class="sw" style="background:${TINTS[s.id]}"></i>${s.zh} <span class="note">${s.en}</span>`;
+  $('hab-list').appendChild(row);
+}
+function applyHab() {
+  const on = $('opt-hab').checked;
+  for (const el of $('hab-list').querySelectorAll('input')) { habMask[el.dataset.id] = el.checked; el.disabled = !on; }
+  U.habOn.value = on ? 1 : 0;
+  U.habMaskA.value.set(+habMask.copperCoil, +habMask.windHarp, +habMask.tidalVane);
+  U.habMaskB.value.set(+habMask.frostWeave, +habMask.saltWindow);
+}
+$('opt-hab').addEventListener('input', applyHab); $('hab-list').addEventListener('input', applyHab); applyHab();
+
+function lonLat(lon, lat) {
+  return `${fmt(Math.abs(lat), 2)}°${lat >= 0 ? 'N' : 'S'}  ${fmt(Math.abs(lon), 2)}°${lon >= 0 ? 'E' : 'W'}`;
+}
+function showReadout(dir, landmark = null) {
+  const s = planet.sample(dir), el = $('readout');
+  U.pick.value.copy(dir); U.pickOn.value = 1;
+  const ground = s.height >= 0 ? `海拔 <b>${fmt(Math.round(s.height))} m</b>` : `水深 <b>${fmt(Math.round(-s.height))} m</b>`;
+  const top = Object.entries(s.habitat).sort((a, b) => b[1] - a[1])[0];
+  el.innerHTML = `${landmark ? `<div><b>${landmark.name}</b> <span class="note">${landmark.note}</span></div>` : ''}
+    <div class="coord">${lonLat(s.lon, s.lat)} · ${ground}</div>
+    <h2 style="margin:8px 0 4px; font-size:12px; color:var(--dim)">这一格的植物密度</h2>
+    ${meta.species.map((sp) => `<div class="bar"><span class="nm">${sp.zh}</span><div class="track"><div class="fill" style="width:${Math.round(s.habitat[sp.id] * 100)}%; background:${TINTS[sp.id]}"></div></div><span class="note">${fmt(s.habitat[sp.id] * 100)}%</span></div>`).join('')}
+    ${top[1] > 0.04 ? `<button class="btn" id="see-plant" style="margin-top:8px">看看 ${FLORA[top[0]].zh} →</button>` : '<p class="note" style="margin:6px 0 0">这里没有五种植物里的任何一种。</p>'}`;
+  el.style.display = 'block';
+  $('see-plant')?.addEventListener('click', () => { setMode('flora'); selectSpecies(top[0]); });
+}
+canvas.addEventListener('click', (e) => {
+  if (mode !== 'planet' || orbit.moved) return;
+  const dir = planet.pickAt(new THREE.Vector2(e.clientX / innerWidth * 2 - 1, -(e.clientY / innerHeight) * 2 + 1));
+  if (dir) showReadout(dir); else { U.pickOn.value = 0; $('readout').style.display = 'none'; }
+});
+
+// ---------------------------------------------------------------- plants
+const state = { id: 'copperCoil', opts: {} };
+for (const sp of Object.values(FLORA)) {
+  const b = document.createElement('button'); b.className = 'btn'; b.dataset.id = sp.id;
+  b.innerHTML = `<i class="sw" style="background:${TINTS[sp.id]}; margin-right:5px"></i>${sp.zh}<small>${sp.en}</small>`;
+  b.addEventListener('click', () => selectSpecies(sp.id));
+  $('species').appendChild(b);
+}
+function selectSpecies(id) {
+  state.id = id; state.opts = { ...FLORA[id].defaults };
+  for (const b of $('species').children) b.classList.toggle('on', b.dataset.id === id);
+  const sp = FLORA[id], [where, how] = ABOUT[id];
+  const size = meta.species.find((s) => s.id === id).size;
+  const cm = (m) => m >= 1 ? `${m} m` : `${Math.round(m * 100)} cm`;
+  $('flora-desc').innerHTML = `<b>${sp.zh}</b> ${sp.en} · ${cm(size[0])}–${cm(size[1])}<br><span class="note">生境：${where}</span><br>${how}`;
+  // seeds
+  $('seeds').innerHTML = '';
+  for (const seed of sp.seeds) {
+    const b = document.createElement('button'); b.className = 'btn'; b.textContent = seed; b.dataset.seed = seed;
+    b.addEventListener('click', () => { state.opts.seed = seed; rebuild(); });
+    $('seeds').appendChild(b);
+  }
+  const rnd = document.createElement('button'); rnd.className = 'btn'; rnd.textContent = '随机';
+  rnd.addEventListener('click', () => { state.opts.seed = Math.floor(Math.random() * 100000); rebuild(); });
+  $('seeds').appendChild(rnd);
+  // sliders
+  $('params').innerHTML = '';
+  for (const p of sp.params) {
+    const wrap = document.createElement('div'); wrap.className = 'slider';
+    wrap.innerHTML = `<div class="top"><span>${p.zh}</span><b></b></div><input type="range" min="${p.min}" max="${p.max}" step="${p.step ?? 1}" value="${state.opts[p.key]}" />${p.note ? `<div class="note">${p.note}</div>` : ''}`;
+    const input = wrap.querySelector('input'), out = wrap.querySelector('b');
+    const show = () => { out.textContent = Number(input.value) === 0 && /0 = /.test(p.note || '') ? '随种子' : input.value; };
+    input.addEventListener('input', () => { state.opts[p.key] = Number(input.value); show(); rebuild(true); });
+    show(); $('params').appendChild(wrap);
+  }
+  // switches
+  $('toggles').innerHTML = '';
+  const add = (key, text, value, set) => {
+    const row = document.createElement('label'); row.className = 'row';
+    row.innerHTML = `<input type="checkbox" ${value ? 'checked' : ''} /> ${text}`;
+    row.querySelector('input').addEventListener('input', (e) => { set(e.target.checked); rebuild(); });
+    $('toggles').appendChild(row);
+  };
+  for (const [key, text] of Object.entries(TOGGLES)) if (key in sp.defaults) add(key, text, sp.defaults[key], (v) => { state.opts[key] = v; });
+  add('lod', '轻量版本（游戏远处用的 LOD）', false, (v) => { state.opts.lod = v ? 1 : 0; });
+  rebuild(false, true);
+  if (mode === 'flora') location.replace(`#flora=${id}`);
+}
+let timer = 0, lastSize = 0;
+function rebuild(debounce = false, reframe = false) {
+  clearTimeout(timer);
+  for (const b of $('seeds').children) b.classList.toggle('on', Number(b.dataset.seed) === state.opts.seed);
+  timer = setTimeout(async () => {
+    $('busy').style.display = 'block';
+    try {
+      const p = await flora.show(state.id, state.opts);
+      if (!p) return;
+      const { centre, size } = { centre: flora.centre, size: flora.size };
+      if (reframe || Math.abs(size - lastSize) > 0.35 * lastSize) {
+        plantOrbit.frame(centre, size * 2.8, size * 0.35, size * 7);
+        if (reframe) { plantOrbit.distance = size * 2.8; plantOrbit.target.copy(centre); }
+        lastSize = size;
+      }
+      const h = p.bounds[4], tall = h >= 1 ? `${h.toFixed(2)} m` : `${(h * 100).toFixed(1)} cm`;
+      $('flora-stats').textContent = `种子 ${p.config.seed} · 高 ${tall} · ${fmt(p.tri)} 个三角形 · ${p.M.length} 个网格 · 生成 ${fmt(p.ms)} ms`;
+    } catch (e) {
+      $('flora-stats').textContent = '生成失败：' + e.message; console.error(e);
+    } finally { $('busy').style.display = 'none'; }
+  }, debounce ? 120 : 0);
+}
+$('glb').addEventListener('click', () => {
+  const bytes = flora.glb(); if (!bytes) return;
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([bytes], { type: 'model/gltf-binary' }));
+  a.download = `vesper-${state.id}-${state.opts.seed}.glb`; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+});
+$('to-planet').addEventListener('click', () => {
+  setMode('planet'); $('opt-hab').checked = true;
+  for (const el of $('hab-list').querySelectorAll('input')) el.checked = el.dataset.id === state.id;
+  applyHab(); orbit.goal.distance = Math.max(orbit.goal.distance, 2.6);
+});
+
+// ---------------------------------------------------------------- modes
+function setMode(m) {
+  mode = m;
+  $('tab-planet').classList.toggle('on', m === 'planet'); $('tab-flora').classList.toggle('on', m === 'flora');
+  $('planet-panel').style.display = m === 'planet' ? '' : 'none';
+  $('readout').style.display = m === 'planet' && U.pickOn.value ? 'block' : 'none';
+  $('labels').style.visibility = m === 'planet' ? '' : 'hidden';
+  $('flora-panel').style.display = m === 'flora' ? 'block' : 'none';
+  orbit.enabled = m === 'planet'; plantOrbit.enabled = m === 'flora';
+  location.replace(m === 'flora' ? `#flora=${state.id}` : '#');
+}
+$('tab-planet').addEventListener('click', () => setMode('planet'));
+$('tab-flora').addEventListener('click', () => setMode('flora'));
+const hash = /^#flora=(\w+)/.exec(location.hash);
+selectSpecies(hash && FLORA[hash[1]] ? hash[1] : 'copperCoil');
+setMode(hash ? 'flora' : 'planet');
+
+// ---------------------------------------------------------------- loop
+$('loading').style.display = 'none';
+const camDir = new THREE.Vector3(), w = new THREE.Vector3();
+let last = performance.now();
+renderer.setAnimationLoop(() => {
+  const now = performance.now(), dt = Math.min(0.1, (now - last) / 1000); last = now;
+  if (mode === 'planet') {
+    orbit.update(dt);
+    planet.update(dt, { spinRate: $('opt-spin').checked ? Math.PI * 2 / 90 : 0, cloudRate: 0.0012 });
+    renderer.shadowMap.enabled = false;
+    planet.render();
+    if ($('opt-labels').checked) {
+      camDir.copy(planet.camera.position).normalize();
+      for (const m of LANDMARKS) {
+        w.copy(m.dir); planet.spin.localToWorld(w);
+        const facing = w.clone().normalize().dot(camDir) > 0.18;
+        w.multiplyScalar(1.012).project(planet.camera);
+        m.el.style.display = facing ? '' : 'none';
+        if (facing) { m.el.style.left = `${(w.x + 1) / 2 * innerWidth}px`; m.el.style.top = `${(1 - w.y) / 2 * innerHeight - 10}px`; }
+      }
+    }
+  } else {
+    plantOrbit.update(dt);
+    renderer.shadowMap.enabled = true;
+    flora.render();
+  }
+});
