@@ -132,15 +132,19 @@ const AIR_FS = /* glsl */`
   }
 `;
 
-async function pixels(url) {
-  const blob = await (await fetch(url)).blob();
+async function pixels(url, done) {
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`${url}: HTTP ${res.status}`);
+  const blob = await res.blob();
   const opts = { colorSpaceConversion: 'none', premultiplyAlpha: 'none' };
   // WebGL cannot flip an ImageBitmap on upload (three ignores flipY for one),
   // so the GPU copy is flipped as it is decoded: v = 1 is north
   const [bmp, gpu] = await Promise.all([createImageBitmap(blob, opts), createImageBitmap(blob, { ...opts, imageOrientation: 'flipY' })]);
-  const c = new OffscreenCanvas(bmp.width, bmp.height), g = c.getContext('2d', { willReadFrequently: true });
+  const c = typeof OffscreenCanvas === 'function' ? new OffscreenCanvas(bmp.width, bmp.height) : Object.assign(document.createElement('canvas'), { width: bmp.width, height: bmp.height });
+  const g = c.getContext('2d', { willReadFrequently: true });
   g.drawImage(bmp, 0, 0);
-  const data = g.getImageData(0, 0, bmp.width, bmp.height).data; bmp.close();
+  const data = g.getImageData(0, 0, bmp.width, bmp.height).data; bmp.close?.();
+  done?.(url);
   return { w: gpu.width, h: gpu.height, data, bmp: gpu };
 }
 function texFromBitmap(bmp, colorSpace) {
@@ -162,12 +166,13 @@ export class PlanetView {
   }
 
   async load(onProgress = () => {}) {
-    const meta = this.meta = await (await fetch(MAPS + 'maps.json')).json();
-    onProgress(0.1);
-    const [albedo, height, ha, hb, cloud] = await Promise.all([
-      pixels(MAPS + 'albedo.png'), pixels(MAPS + 'height.png'), pixels(MAPS + 'habitat-a.png'), pixels(MAPS + 'habitat-b.png'), pixels(SOURCE + 'clouds.png'),
-    ]);
-    onProgress(0.7);
+    const res = await fetch(MAPS + 'maps.json');
+    if (!res.ok) throw new Error(`${MAPS}maps.json: HTTP ${res.status}`);
+    const meta = this.meta = await res.json();
+    let got = 0; const files = ['albedo.png', 'height.png', 'habitat-a.png', 'habitat-b.png'].map((f) => MAPS + f).concat(SOURCE + 'clouds.png');
+    const done = (url) => onProgress(0.1 + 0.75 * (++got / files.length), url);
+    onProgress(0.1, 'maps.json');
+    const [albedo, height, ha, hb, cloud] = await Promise.all(files.map((f) => pixels(f, done)));
     // heights: 16 bits over two bytes -> metres, kept as floats for the readout
     // and uploaded as half floats, with row 0 at the bottom so that v = 1 is north
     const { w, h } = height, [lo, hi] = meta.heightRange, H = this.heights = new Float32Array(w * h), half = new Uint16Array(w * h);
@@ -176,8 +181,11 @@ export class PlanetView {
       H[j * w + i] = m; half[(h - 1 - j) * w + i] = THREE.DataUtils.toHalfFloat(m);
     }
     const heightTex = new THREE.DataTexture(half, w, h, THREE.RedFormat, THREE.HalfFloatType);
-    heightTex.wrapS = THREE.RepeatWrapping; heightTex.minFilter = THREE.LinearMipmapLinearFilter; heightTex.magFilter = THREE.LinearFilter;
-    heightTex.generateMipmaps = true; heightTex.needsUpdate = true;
+    // (no mipmaps: generating them for a half-float texture needs a renderable
+    // float format, which not every GPU and driver has; the shader widens its
+    // own height samples to the pixel's footprint instead)
+    heightTex.wrapS = THREE.RepeatWrapping; heightTex.minFilter = THREE.LinearFilter; heightTex.magFilter = THREE.LinearFilter;
+    heightTex.generateMipmaps = false; heightTex.needsUpdate = true;
     this.hab = { a: ha, b: hb, w: ha.w, h: ha.h };
     this.hw = w; this.hh = h;
 
@@ -209,7 +217,7 @@ export class PlanetView {
 
     this.scene.add(this.stars());
     this.tilt.rotation.z = meta.axialTilt;
-    onProgress(1);
+    onProgress(1, 'shaders');
   }
 
   stars() {

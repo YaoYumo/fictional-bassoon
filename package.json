@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "node tools/server.js",
     "dev:preview": "node tools/dev-preview.js",
+    "vesper": "node tools/dev-preview.js --vesper",
     "bake:geometry": "node tools/bake-virtual-geometry.js",
     "test:geometry": "node tools/virtualgeometrytest.js && node tools/geometrypagetest.js",
     "test:planets": "node tools/planet-surveytest.js && node tools/planet-evolutiontest.js && node tools/surface-climatetest.js && node tools/volcanictest.js && node tools/planet-continuitytest.js && node tools/universescaletest.js && node tools/terrain-shadow-cachetest.js && node tools/regolith-gridtest.js && node tools/surface-librarytest.js && node tools/rock-shapestest.js && node tools/rock-graintest.js && node tools/rock-blocktest.js && node tools/rockorientationtest.js",

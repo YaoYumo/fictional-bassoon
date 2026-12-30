@@ -102,6 +102,23 @@
   <div id="labels"></div>
   <div class="credit">基于 <a href="https://github.com/Eray114514/Deep-Space" target="_blank" rel="noopener">Deep Space</a> · Eray114514 · WebGL2</div>
 
+  <script>
+    // Before any module: if the page cannot start, say why on the loading screen instead of hanging there.
+    (function () {
+      var text = document.getElementById('loading-text');
+      window.vesperFail = function (msg) {
+        text.innerHTML = '<span style="color:#e6a15a">没能加载：</span>' + String(msg).replace(/[<>&]/g, function (c) { return { '<': '&lt;', '>': '&gt;', '&': '&amp;' }[c]; }).slice(0, 600) +
+          '<br><span style="font-size:11px">按 F12 打开控制台可看完整报错；把这段文字发给我即可定位。</span>';
+        text.style.maxWidth = '640px'; text.style.whiteSpace = 'pre-wrap';
+      };
+      window.addEventListener('error', function (e) { if (document.getElementById('loading').style.display !== 'none') vesperFail((e.message || e) + (e.filename ? '\n' + e.filename + ':' + e.lineno : '')); });
+      window.addEventListener('unhandledrejection', function (e) { if (document.getElementById('loading').style.display !== 'none') vesperFail(e.reason && (e.reason.stack || e.reason.message) || e.reason); });
+      var gl = document.createElement('canvas').getContext('webgl2');
+      if (!gl) vesperFail('这个浏览器没有开启 WebGL2。请用新版 Chrome / Edge / Firefox，并确认「使用硬件加速」已打开。');
+      if (!(HTMLScriptElement.supports && HTMLScriptElement.supports('importmap'))) vesperFail('浏览器太旧，不支持 import map。请更新到新版 Chrome / Edge / Firefox / Safari。');
+      setTimeout(function () { if (document.getElementById('loading').style.display !== 'none' && !/没能加载/.test(text.innerHTML)) text.innerHTML += '<br><span style="font-size:11px">加载比预期慢：贴图约 8 MB，远程预览可能要多等一会儿。</span>'; }, 20000);
+    })();
+  </script>
   <script type="module" src="src/vesper/viewer/main.js"></script>
 </body>
 </html>

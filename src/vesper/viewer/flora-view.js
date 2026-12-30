@@ -30,9 +30,13 @@ export class FloraView {
     this.ground.rotation.x = -Math.PI / 2; this.ground.receiveShadow = true;
     this.scene.add(this.ground);
 
-    this.worker = new Worker(new URL('./flora-worker.js', import.meta.url), { type: 'module' });
     this.job = 0; this.pending = new Map();
-    this.worker.onmessage = ({ data }) => { const r = this.pending.get(data.job); if (r) { this.pending.delete(data.job); r(data); } };
+    try {
+      this.worker = new Worker(new URL('./flora-worker.js', import.meta.url), { type: 'module' });
+      this.worker.onmessage = ({ data }) => { const r = this.pending.get(data.job); if (r) { this.pending.delete(data.job); r(data); } };
+      // a browser without module workers: build on the main thread instead
+      this.worker.onerror = (e) => { console.warn('flora worker failed, building on the main thread', e.message); this.worker = null; for (const [job, r] of this.pending) { this.pending.delete(job); r({ job, retry: true }); } };
+    } catch (e) { this.worker = null; }
     this.mats = new Map();
     this.textures = ['cuticle', 'bark', 'membrane'].map((n) => {
       const t = new THREE.TextureLoader().load(SOURCE + n + '.png');
@@ -42,9 +46,14 @@ export class FloraView {
     this.plant = null;
   }
 
-  build(id, opts) {
+  async build(id, opts) {
     const job = ++this.job;
-    return new Promise((resolve) => { this.pending.set(job, resolve); this.worker.postMessage({ job, id, opts }); });
+    if (this.worker) {
+      const data = await new Promise((resolve) => { this.pending.set(job, resolve); this.worker.postMessage({ job, id, opts }); });
+      if (!data.retry) return data;
+    }
+    const t = performance.now(), p = FLORA[id].make(opts);
+    return { job, id, meshes: p.M, bounds: p.bounds, tri: p.tri, N: p.N, target: p.target, config: p.config, ms: performance.now() - t };
   }
 
   material(species, m) {

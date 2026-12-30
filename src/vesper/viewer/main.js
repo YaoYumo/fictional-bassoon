@@ -41,7 +41,10 @@ function resize() {
 addEventListener('resize', resize); resize();
 
 // ---------------------------------------------------------------- planet
-await planet.load((f) => { $('meter').style.width = `${Math.round(f * 100)}%`; });
+try {
+  await planet.load((f, what) => { $('meter').style.width = `${Math.round(f * 100)}%`; if (what) $('loading-text').textContent = `读取 ${what.split('/').pop()}…`; });
+  $('loading-text').textContent = '编译着色器…';
+} catch (e) { window.vesperFail?.(e.stack || e.message || e); throw e; }
 const meta = planet.meta;
 $('facts').textContent = [
   `半径 ${fmt(meta.radius / 1000)} km`, `重力 ${meta.gravity.toFixed(2)} g`, `一天 ${meta.rotationPeriodHours} h`,
@@ -223,6 +226,8 @@ selectSpecies(hash && FLORA[hash[1]] ? hash[1] : 'copperCoil');
 setMode(hash ? 'flora' : 'planet');
 
 // ---------------------------------------------------------------- loop
+// the first frame compiles the planet's shaders: only then take the cover away
+renderer.compile(planet.scene, planet.camera);
 $('loading').style.display = 'none';
 const camDir = new THREE.Vector3(), w = new THREE.Vector3();
 let last = performance.now();

@@ -65,8 +65,11 @@ lamina, heart/bark/crust, roots and water. `lod: 1` gives a light version of eac
 ## Viewer (`/vesper.html`)
 
 The viewer shows the planet and its plants on their own, in WebGL2, with no WebGPU and no game.
-Start the dev server (`npm run dev:preview`) and open `/vesper.html`; `/vesper.html#flora=windHarp`
-opens one plant directly.
+`npm run vesper` serves it on its own at `http://<host>:8001/` (the root is the viewer; maps and
+`vendor/` are cached for 10 minutes); the game's `npm run dev:preview` also serves it at `/vesper.html`.
+`#flora=windHarp` opens one plant directly. It needs a real server: opened as a file, the browser
+refuses the module scripts and texture fetches. If it cannot start (no WebGL2, a missing map), the
+loading screen says why.
 
 - **星球:** the globe is drawn from maps that `tools/vesper/bake-viewer.js` bakes out of the game's
   `Planet`: `albedo.png`, a 16-bit `height.png`, two habitat maps and `maps.json`, all in
