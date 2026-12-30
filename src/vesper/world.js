@@ -79,6 +79,19 @@ export const VESPER_TUNING = Object.freeze({
     pressureBar: 0.46,
     greenhouseK: 22,
     state: '人工补给的稀薄大气，缓慢逸散',
+    // Not in Field Atlas 01: added at the design owner's request, and kept
+    // regional. Thin air breaks down at a lower voltage (Paschen), and dry,
+    // wind-blown salt and dust charge themselves by rubbing; the humid fog
+    // coasts bleed the charge away again, so there is none on the west side.
+    discharge: Object.freeze({
+      canon: false,
+      summary: '稀薄干燥的空气击穿电压低，风扬盐尘摩擦起电；海雾湿润的西岸则把电荷泄掉，所以只在几处出现。',
+      regions: Object.freeze([
+        Object.freeze({ id: 'saltFlat', zh: '白脊盐原', what: '盐闪：夜里干风扬起盐尘时，地面上一闪一闪的蓝白色电晕放电，雾天不出现' }),
+        Object.freeze({ id: 'leeGaps', zh: '东坡干风口', what: '背风下沉的干风穿过山口，岩脊和金属残骸上有尖端放电（嘶声、蓝光），会干扰无线电' }),
+        Object.freeze({ id: 'stormBelt', zh: '南部风暴带', what: '锋面云里的闪电，夜面从轨道上可见' }),
+      ]),
+    }),
   }),
   clouds: Object.freeze({
     coverage: 0.5,

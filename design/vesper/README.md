@@ -79,9 +79,11 @@ loading screen says why.
 
 - **星球:** the globe is drawn from maps that `tools/vesper/bake-viewer.js` bakes out of the game's
   `Planet`: `albedo.png`, a 16-bit `height.png`, two habitat maps and `maps.json`, all in
-  `design/vesper/viewer/`. It has air, sun glint on open water, and sliders for terrain
+  `design/vesper/viewer/`. It has air, sun glint on open water (see below), and sliders for terrain
   exaggeration (default ×3), cloud cover, relief shading and the sun.
-- **云与雾:** the swirl pattern is `source/clouds.png`. Where clouds may gather is worked out at load
+- **云与雾:** the swirl pattern is `source/clouds.png`. As drawn its east and west edges do not meet,
+  which gave a straight seam wherever the drifting map wrapped round. The last 1/24 of it is now
+  cross-faded into the start at load, so the map closes on itself. Where clouds may gather is worked out at load
   time from the heights (`src/vesper/viewer/clouds.js`). Air rides the zonal winds: westerlies from
   ~12° to ~60°, a narrow band of easterly trades at the equator, and weak polar easterlies. It takes
   up water over the sea, rains out on windward slopes and sinks dry in the lee. So the west breach
@@ -122,6 +124,37 @@ loading screen says why.
   - The camera comes down to 25 m above the ground. Zoom works on height, the view tips toward
     the horizon below ~40 km, and the near plane follows the height. Below ~50 km a sky replaces
     the air shell's glow, and the sea-fog sheets fade out near the camera.
+  - Down by the ground (below ~40 km) the camera looks around (`orbit.js`): dragging turns the
+    heading and how far up the view looks. The right button or Shift+drag moves over the ground
+    along the heading, and so do W/A/S/D or the arrow keys (Shift for faster). Q/E turn. Higher up,
+    north comes back to the top of the screen.
+- **海浪、洋流与河流** (`src/vesper/viewer/water.js`, baked by `tools/vesper/bake-flow.js`):
+  - `currents.png` (512×256) holds the sea's surface currents: a Stommel wind-driven gyre model on
+    the sphere, driven by the clouds' zonal winds, with the return flow piled against the western
+    shores and the coasts holding it, plus a little direct wind drift. The ring sea turns its own
+    gyre. Typical speed is 0.2–0.4 m/s, and the boundary currents reach ~1.4 m/s.
+  - Waves are a dozen long-crested trains spread about the local wind, ~3–110 m long (peak ~55 m,
+    significant height ~1.4 m, stronger under strong winds). At 0.17 g they are slow: a 55 m wave
+    has a 14 s period. They are laid out around an anchor under the camera, which follows it and
+    carries the phases over, so the sea never jumps. Each train is drawn only as fine as a pixel
+    can hold. What it cannot hold becomes the roughness of the sun's glint (a Beckmann lobe).
+  - From orbit, the currents show in the glint: a pattern carried along by the current (sped up
+    5,000×) makes the water rougher or smoother, and fast currents rougher. Close by, ripples
+    drift with the current and the wind.
+  - Rivers: only the 7 largest rivers that reach the sea carry water (`rivers.json`; `--rivers N`
+    changes the count). They are found in the landform's own drainage map: the mouths with the most
+    land above them, each traced upstream through its largest tributary until it drains less than
+    ~1,700 km². Each is 300–600 km long and up to ~640 m wide. Every other valley stays a dry bed.
+    From orbit a river is a line at least a pixel wide, fainter when narrower. On coarse tiles it is a band
+    about the course. Once tiles are finer than the river is wide, it is the landform's own water
+    (its signed distance to the bank), with ripples carried downstream at the river's speed.
+- **Discharge** (`world.js` `atmosphere.discharge`): this is not in the Atlas. It was added on request
+  and stays regional. The thin air breaks down at a lower voltage, and wind-blown salt and dust charge
+  by friction, while the humid fog coasts bleed the charge away. The viewer shows two of its three places:
+  - at night, brief blue-white corona flickers over the 白脊盐原 (盐闪);
+  - lightning in the southern storm belt's thick cloud (−30° to −62°), seen on the night side, in
+    the flat deck only.
+  - The third place, point discharge in the dry eastern wind gaps, is lore only.
   - Labels fly the camera to each place. Clicking the ground reads out height and the five plant densities there. The
   habitat overlay can show each species on its own.
 - **植物:** the five generators run live in a worker. Every parameter has a slider, there are
@@ -134,6 +167,7 @@ Rebake the maps after changing the chart, palette or habitat rules. The maps tak
 ```
 node tools/vesper/bake-viewer.js --w 2048 --hw 1024 --threads 2
 node tools/vesper/bake-terrain.js
+node tools/vesper/bake-flow.js        # currents.png + rivers.json, ~2 s (after the two above)
 ```
 
 ## Tools

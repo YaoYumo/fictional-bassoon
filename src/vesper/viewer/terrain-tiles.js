@@ -4,7 +4,7 @@
 // are as fine as the screen; the tiles take over wherever they are not, and
 // the globe is drawn only where no tile is (a stencil bit).
 import * as THREE from 'three';
-import { faceDir, tileIndex, unpackSnapshot, terrainField } from './terrain-field.js';
+import { faceDir, tileIndex, unpackSnapshot, terrainField, prepareRivers } from './terrain-field.js';
 
 const N = 64, MIN_LEVEL = 3, MAX_LEVEL = 16, KEEP = 700;
 const tmp = new THREE.Vector3(), sphere = new THREE.Sphere(), frustum = new THREE.Frustum(), m4 = new THREE.Matrix4();
@@ -26,7 +26,9 @@ export class TerrainTiles {
   async load(url = 'design/vesper/viewer/') {
     const [json, bin] = await Promise.all([fetch(url + 'terrain.json').then((r) => { if (!r.ok) throw new Error(`terrain.json: HTTP ${r.status}`); return r.text(); }),
       fetch(url + 'terrain.bin').then((r) => { if (!r.ok) throw new Error(`terrain.bin: HTTP ${r.status}`); return r.arrayBuffer(); })]);
+    const rivers = await fetch(url + 'rivers.json').then((r) => r.ok ? r.json() : null).catch(() => null);
     this.field = terrainField(unpackSnapshot(json, new Uint8Array(bin)));
+    if (rivers) this.field.rivers = prepareRivers(rivers);
     const count = Math.max(1, Math.min(6, (navigator.hardwareConcurrency || 4) - 1));
     this.workers = [];
     await Promise.all(Array.from({ length: count }, () => new Promise((resolve, reject) => {
@@ -37,7 +39,7 @@ export class TerrainTiles {
         if (data.type === 'ready') { w.idle = true; this.workers.push(w); resolve(); return; }
         w.idle = true; this.busy.delete(data.key); this.add(data); this.pump();
       };
-      w.postMessage({ type: 'init', json, bin: bin.slice(0) });
+      w.postMessage({ type: 'init', json, bin: bin.slice(0), rivers });
     })));
   }
 
@@ -73,6 +75,8 @@ export class TerrainTiles {
     g.setAttribute('tgradc', new THREE.BufferAttribute(t.gradc, 3));
     g.setAttribute('trgb', new THREE.BufferAttribute(t.rgb, 4, true));
     g.setAttribute('tskirt', new THREE.BufferAttribute(t.skirt, 1));
+    g.setAttribute('triv', new THREE.BufferAttribute(t.riv, 4));
+    g.setAttribute('tflow', new THREE.BufferAttribute(t.flow, 3));
     g.setIndex(this.index);
     const mesh = new THREE.Mesh(g, this.material);
     mesh.position.fromArray(t.centre); mesh.frustumCulled = false; mesh.visible = false; mesh.renderOrder = -1;

@@ -105,10 +105,13 @@ export function buildTile(field, { face, level, ix, iy, N = 32 }) {
   const spacing = (Math.PI / 2) / (1 << level) / N, freq = Math.min(field.fullMaxFreq, 2.86 / spacing);
   const D = new Float64Array(ring * ring * 3), H = new Float64Array(ring * ring), HC = new Float64Array(ring * ring), d = { x: 0, y: 0, z: 0 };
   const G = field._ground && freq < field.fullMaxFreq ? new Array(ring * ring) : null, own = field._ground;
+  const RV = new Float32Array(ring * ring).fill(1e5), FX = new Float32Array(ring * ring), FY = new Float32Array(ring * ring), FZ = new Float32Array(ring * ring);
   for (let j = 0; j < ring; j++) for (let i = 0; i < ring; i++) {
     faceDir(face, a0 + (i - 1) / N * size, b0 + (j - 1) / N * size, d);
     const k = j * ring + i; D[3 * k] = d.x; D[3 * k + 1] = d.y; D[3 * k + 2] = d.z;
     H[k] = field.height(d, freq);
+    // the river under it, if the ground was sampled here (the great rivers' own water, below)
+    if (field.rivers) { const g = field._ground; RV[k] = g.x === d.x && g.y === d.y && g.z === d.z ? g.river ?? 1e5 : 1e5; if (RV[k] < 0) { FX[k] = g.fx || 0; FY[k] = g.fy || 0; FZ[k] = g.fz || 0; } }
     // keep what the ground was like there: the colour asks again
     if (G && i && j && i < ring - 1 && j < ring - 1) G[k] = { ...field._ground };
   }
@@ -134,6 +137,8 @@ export function buildTile(field, { face, level, ix, iy, N = 32 }) {
   const R = field.R, nv = n1 * n1 + 4 * N, C = faceDir(face, a0 + size / 2, b0 + size / 2, {});
   const rel = new Float32Array(nv * 3), dir = new Float32Array(nv * 3), h = new Float32Array(nv), grad = new Float32Array(nv * 3), rgb = new Uint8Array(nv * 4), skirt = new Float32Array(nv);
   const hc = new Float32Array(nv), gradc = new Float32Array(nv * 3), c = [0, 0, 0];
+  const riv = new Float32Array(nv * 4), flow = new Float32Array(nv * 3);
+  const near = field.rivers ? riversNear(field.rivers, C, (Math.PI / 2) / (1 << level) * 0.75 + 30e3 / R) : null;
   // the tangent gradient of heights A (m/m) at ring index k, from the neighbours' positions
   const slopeOf = (A, k, out, o3) => {
     const P = (q, t) => D[3 * q + t] * (R + A[q]), e = k + 1, w = k - 1, nn = k + ring, s = k - ring;
@@ -159,6 +164,7 @@ export function buildTile(field, { face, level, ix, iy, N = 32 }) {
     field.colourAt(d, H[k], 1 - cu, freq, c);
     if (G) { field.groundFreq = 0; field._ground = own; }
     rgb[4 * o] = srgb(c[0]); rgb[4 * o + 1] = srgb(c[1]); rgb[4 * o + 2] = srgb(c[2]); rgb[4 * o + 3] = 255;
+    riverAt(near, ux, uy, uz, R, RV[k], FX[k], FY[k], FZ[k], spacing * R, riv, flow, o);
     lo = Math.min(lo, H[k]); hi = Math.max(hi, H[k]);
   }
   // skirt: bottom, right, top, left edges, N vertices each
@@ -171,9 +177,62 @@ export function buildTile(field, { face, level, ix, iy, N = 32 }) {
   edge.forEach((src, q) => {
     const o = n1 * n1 + q;
     for (let t = 0; t < 3; t++) { rel[3 * o + t] = rel[3 * src + t]; dir[3 * o + t] = dir[3 * src + t]; grad[3 * o + t] = grad[3 * src + t]; gradc[3 * o + t] = gradc[3 * src + t]; }
-    h[o] = h[src]; hc[o] = hc[src]; for (let t = 0; t < 4; t++) rgb[4 * o + t] = rgb[4 * src + t]; skirt[o] = hang;
+    h[o] = h[src]; hc[o] = hc[src]; for (let t = 0; t < 4; t++) { rgb[4 * o + t] = rgb[4 * src + t]; riv[4 * o + t] = riv[4 * src + t]; } skirt[o] = hang;
+    for (let t = 0; t < 3; t++) flow[3 * o + t] = flow[3 * src + t];
   });
-  return { rel, dir, h, grad, hc, gradc, rgb, skirt, lo, hi, freq, centre: [C.x, C.y, C.z] };
+  return { rel, dir, h, grad, hc, gradc, rgb, skirt, riv, flow, lo, hi, freq, centre: [C.x, C.y, C.z] };
+}
+
+// ---- the great rivers (tools/vesper/bake-flow.js: rivers.json)
+// Their courses as straight pieces between the drainage map's nodes, the
+// way the terrain lays its reaches: [A (3), B (3), half width at A and B (m),
+// speed at A and B (m/s)] each.
+export function prepareRivers(json) {
+  const seg = [], dirOf = (lon, lat) => { const a = lon * Math.PI / 180, b = lat * Math.PI / 180; return [Math.cos(b) * Math.sin(a), Math.sin(b), Math.cos(b) * Math.cos(a)]; };
+  for (const r of json.rivers) for (let k = 0; k + 1 < r.points.length; k++) {
+    const p = r.points[k], q = r.points[k + 1];
+    seg.push(...dirOf(p[0], p[1]), ...dirOf(q[0], q[1]), p[2], q[2], p[3], q[3]);
+  }
+  return Float64Array.from(seg);
+}
+const SEG = 10;
+function riversNear(S, C, angle) {
+  const out = [], c = Math.cos(Math.min(angle, Math.PI));
+  for (let s = 0; s < S.length; s += SEG) {
+    if (S[s] * C.x + S[s + 1] * C.y + S[s + 2] * C.z > c || S[s + 3] * C.x + S[s + 4] * C.y + S[s + 5] * C.z > c) out.push(s);
+  }
+  return out.length ? { S, list: out } : null;
+}
+// into riv[4o..]: the signed distance to the nearest course (m, which side by
+// the sign, so that it can be interpolated across it), the distance to the
+// edge of that river's own water (m, below zero in it: the landform's own),
+// its half width and the tile's spacing;
+// into flow[3o..] the way it runs (unit) times its speed
+function riverAt(near, x, y, z, R, river, fx, fy, fz, spacingM, riv, flow, o) {
+  riv[4 * o] = 5e4; riv[4 * o + 1] = 5000; riv[4 * o + 3] = spacingM;
+  if (!near) return;
+  const S = near.S; let best = Infinity, bs = -1, bt = 0;
+  for (const s of near.list) {
+    const ax = S[s], ay = S[s + 1], az = S[s + 2], bx = S[s + 3] - ax, by = S[s + 4] - ay, bz = S[s + 5] - az;
+    const t = Math.max(0, Math.min(1, ((x - ax) * bx + (y - ay) * by + (z - az) * bz) / (bx * bx + by * by + bz * bz)));
+    const dx = x - ax - bx * t, dy = y - ay - by * t, dz = z - az - bz * t, d2 = dx * dx + dy * dy + dz * dz;
+    if (d2 < best) { best = d2; bs = s; bt = t; }
+  }
+  const dist = Math.sqrt(best) * R; if (dist > 5e4) return;
+  const ax = S[bs], ay = S[bs + 1], az = S[bs + 2], bx = S[bs + 3], by = S[bs + 4], bz = S[bs + 5];
+  // which side: the plane through the centre and the piece
+  const side = (ay * bz - az * by) * x + (az * bx - ax * bz) * y + (ax * by - ay * bx) * z < 0 ? -1 : 1;
+  const half = S[bs + 6] + (S[bs + 7] - S[bs + 6]) * bt, speed = S[bs + 8] + (S[bs + 9] - S[bs + 8]) * bt;
+  // the ground's own signed distance to the water's edge (< 0 in it), for
+  // this river only: the valleys that join it are cut off a little way out
+  const own = dist < half + 2500, wet = own && river < 0;
+  riv[4 * o] = side * dist; riv[4 * o + 1] = own ? Math.max(-2000, Math.min(river, 5000)) : 5000; riv[4 * o + 2] = half;
+  // its own current where the ground knows it, else down the course
+  let ex = bx - ax, ey = by - ay, ez = bz - az, f = Math.hypot(fx, fy, fz);
+  if (wet && f > 1e-3) { ex = fx; ey = fy; ez = fz; }
+  const dot = ex * x + ey * y + ez * z; ex -= dot * x; ey -= dot * y; ez -= dot * z;
+  const m = speed / (Math.hypot(ex, ey, ez) || 1);
+  flow[3 * o] = ex * m; flow[3 * o + 1] = ey * m; flow[3 * o + 2] = ez * m;
 }
 
 /** The index buffer every tile shares (the grid, then the skirt walls). */

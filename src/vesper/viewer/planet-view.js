@@ -5,6 +5,8 @@
 import * as THREE from 'three';
 import { CLOUD_GLSL, climate } from './clouds.js';
 import { faceDir } from './terrain-field.js';
+import { WATER_GLSL, Sea, riverTexture, currentTexture } from './water.js';
+import { zonal } from './clouds.js';
 
 const MAPS = 'design/vesper/viewer/', SOURCE = 'design/vesper/source/';
 export const TINTS = { copperCoil: '#e6782a', windHarp: '#3cdcaa', tidalVane: '#ffd63c', frostWeave: '#c03cd0', saltWindow: '#ffffff' };
@@ -46,15 +48,15 @@ const PLANET_VS = /* glsl */`
 // colours and slopes, computed by the game's own field. Positions come
 // relative to the tile's centre so that single precision holds a metre.
 const TILE_VS = /* glsl */`
-  attribute vec3 tdir, tgrad, tgradc; attribute float th, thc, tskirt; attribute vec4 trgb;
+  attribute vec3 tdir, tgrad, tgradc, tflow; attribute float th, thc, tskirt; attribute vec4 trgb, triv;
   uniform float exag, radiusM;
-  varying vec3 vDir, vPos, vAlbedo, vNormal; varying float vH;
+  varying vec3 vDir, vPos, vAlbedo, vNormal, vFlow; varying float vH; varying vec4 vRiv;
   vec3 linear(vec3 c) { return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(0.04045, c)); }
   void main() {
     // exaggerate the relief as coarse as the globe's maps, and only that
     float up = th < 0.0 ? 0.0 : th + max(thc, 0.0) * (exag - 1.0);
     float lift = (up - tskirt * exag) / radiusM;
-    vDir = tdir; vPos = tdir * (1.0 + lift); vH = th; vAlbedo = linear(trgb.rgb);
+    vDir = tdir; vPos = tdir * (1.0 + lift); vH = th; vAlbedo = linear(trgb.rgb); vRiv = triv; vFlow = tflow;
     vNormal = th < 0.0 ? tdir : normalize(tdir - tgrad - (thc > 0.0 ? tgradc * (exag - 1.0) : vec3(0.0)));
     gl_Position = projectionMatrix * modelViewMatrix * vec4(position + tdir * lift, 1.0);
   }
@@ -66,12 +68,13 @@ const PLANET_FS = /* glsl */`
   uniform sampler2D albedoMap, heightMap, habA, habB;
   uniform vec3 sunDir, camPos;                 // in the planet's own frame
   uniform float radiusM, texW, texH, relief, cloudShadow, cloudAlt, habOn;
+  ${WATER_GLSL}
   uniform vec3 habMaskA; uniform vec2 habMaskB;
   uniform vec3 tint0, tint1, tint2, tint3, tint4;
-  uniform vec3 pick; uniform float pickOn, pickR;
+  uniform vec3 pick, saltCentre; uniform float pickOn, pickR;
   varying vec3 vDir, vPos;
   #ifdef TILE
-  varying vec3 vAlbedo, vNormal; varying float vH;
+  varying vec3 vAlbedo, vNormal, vFlow; varying float vH; varying vec4 vRiv;
   #endif
   const vec3 SKY = vec3(0.30, 0.56, 1.0), SUN = vec3(1.0, 0.96, 0.9);
   float heightOf(vec3 d) {
@@ -103,13 +106,61 @@ const PLANET_FS = /* glsl */`
     float nl = max(dot(n, sunDir), 0.0) * smoothstep(-0.05, 0.12, dot(d, sunDir));
     // the sky's own light, most on ground that faces up into it
     vec3 col = albedo * (SUN * nl * 2.1 + SKY * (0.05 + 0.07 * max(dot(n, d), 0.0)) * day + vec3(0.004));
-    if (h < 0.0) {
-      // open water: the sun's glint and the sky off the sea
-      vec3 hv = normalize(sunDir + v); float nh = max(dot(d, hv), 0.0);
-      float fres = 0.02 + 0.98 * pow(1.0 - max(dot(d, v), 0.0), 5.0);
-      col += (SUN * (pow(nh, 260.0) * 2.2 + pow(nh, 30.0) * 0.10) + SKY * 0.35 * fres) * day;
+    float mu = dot(d, sunDir), px = footprint(l, lat), fpM = px * radiusM;
+    // the great rivers (water.js): from orbit a line in a texture, close by the
+    // tiles' own distance to the course, and at last the river's own water
+    float riv = 0.0; vec3 rflow = vec3(0.0);
+    if (h >= 0.0) {
+  #ifdef TILE
+      // never narrower than most of a pixel (fainter then), as on the globe
+      float hwD = max(vRiv.z, 0.7 * fpM), aa = max(fpM, 1.0), faint = min(1.0, 0.25 + vRiv.z / hwD);
+      // coarse tiles: a band about the course; finer than the river is wide:
+      // the landform's own water, its edge widened by as much as the band was
+      float band = 1.0 - smoothstep(hwD - aa, hwD + aa, abs(vRiv.x));
+      float own = 1.0 - smoothstep(-aa, aa, vRiv.y - (hwD - vRiv.z));
+      riv = mix(band, own, smoothstep(2.5, 1.2, vRiv.w / max(vRiv.z, 1.0))) * faint * step(0.5, vRiv.z);
+      rflow = vFlow;
+  #else
+      vec4 rv = textureGrad(riverMap, l.uv, l.dx, l.dy);
+      riv = rv.a;
+      if (riv > 0.003) {
+        vec3 rc = rv.rgb / rv.a; vec2 fd = rc.rg * 2.0 - 1.0; vec3 e = eastAt(d);
+        rflow = normalize((e * fd.x + cross(d, e) * fd.y) + d * 1e-5) * rc.b * 2.5;
+      }
+  #endif
     }
-    float mu = dot(d, sunDir), px = footprint(l, lat);
+    // water: the sea's waves and currents, the rivers' ripples, both with the
+    // sun's glint as rough as what the pixel cannot hold (ice has none)
+    float wet = h < 0.0 ? 1.0 - smoothstep(0.2, 0.4, dot(albedo, vec3(0.3, 0.5, 0.2))) : riv;
+    if (wet > 0.002) {
+      vec3 wn = d, base; float sig2;
+      if (h < 0.0) {
+        vec3 cur = currentAt(l, d); float cs = length(cur);
+        // from orbit: patches of rough and smooth water drawn out along the
+        // current (sped up 400x, ~30 km across), the strongest where it runs fast
+        // (sped up 5000x over a 24 s cycle, ~40 km across, so a cycle draws a
+        // patch out along the current about its own length)
+        float stir = carried(d * (radiusM / 40000.0), cur * (5000.0 * 24.0 / 40000.0), 24.0, fpM / 40000.0);
+        float amp = 0.45 + 0.75 * abs(zonal(lat));
+        vec3 g = seaSlope(d, fpM, amp, sig2);
+        float rough = smoothstep(-0.28, 0.28, stir);
+        sig2 *= mix(0.35, 1.0 + 1.6 * smoothstep(0.1, 0.6, cs), rough);
+        // close by: ripples drifting with the current
+        g += ripples(d, cur + 0.6 * eastAt(d) * sign(zonal(lat)), 5.0, 8.0, fpM);
+        wn = normalize(d - g);
+        base = col;
+      } else {
+        // a river: ripples carried down it at its own pace, rougher where it runs fast
+        float sp = length(rflow);
+        sig2 = 0.0015 + 0.004 * sp;
+        wn = normalize(d - ripples(d, rflow, 3.0, 6.0, fpM) * (0.5 + 0.3 * sp));
+        vec3 silt = vec3(0.020, 0.034, 0.036);
+        base = silt * (SUN * max(mu, 0.0) * 2.1 * smoothstep(-0.05, 0.12, mu) + SKY * 0.06 * day + vec3(0.004));
+      }
+      float fres = 0.02 + 0.98 * pow(1.0 - max(dot(wn, v), 0.0), 5.0);
+      vec3 wcol = base + SKY * 0.35 * fres * day + SUN * min(glint(wn, v, sunDir, max(sig2, 4e-4)) * 1.3, 5.0) * smoothstep(-0.04, 0.08, mu);
+      col = mix(col, wcol, clamp(wet, 0.0, 1.0));
+    }
     if (cloudShadow > 0.0) {
       // low sea fog: flat sheets on sheltered water and windward coasts, under the clouds
       float fogK = textureGrad(climateMap, l.uv, l.dx, l.dy).g;
@@ -117,6 +168,13 @@ const PLANET_FS = /* glsl */`
       // only faintly textured inside: how marine stratus looks from above
       vec3 fp = vec3(lon * cos(lat) * 14.0, lat * 24.0, cloudTime * 0.004);
       float lobes = fbm(fp, 4, px * 24.0), fine = fbm(fp * 9.0, 4, px * 216.0);
+      // the longitude jumps at 180°: just west of it, fade into the noise carried
+      // on past the jump, so the sheets meet themselves there without a seam
+      float wrapK = 1.0 - smoothstep(-PI, -PI + 0.35, lon);
+      if (wrapK > 0.0) {
+        vec3 fq = fp + vec3(2.0 * PI * cos(lat) * 14.0, 0.0, 0.0);
+        lobes = mix(lobes, fbm(fq, 4, px * 24.0), wrapK); fine = mix(fine, fbm(fq * 9.0, 4, px * 216.0), wrapK);
+      }
       float shape = fogK * clamp(cover, 0.0, 1.4) * (0.75 + 1.4 * lobes) + fine * 0.06;
       float fog = smoothstep(0.29, 0.50, shape) * (0.22 + 0.2 * fine);
       vec3 fogCol = vec3(0.84, 0.88, 0.92) * (0.95 + 0.6 * fine) * (SUN * max(mu, 0.0) * smoothstep(-0.05, 0.15, mu) * 1.55 + SKY * 0.06 * day + vec3(0.004));
@@ -134,6 +192,22 @@ const PLANET_FS = /* glsl */`
     // when close to the ground
     float path = min(length(camPos - vPos), 0.012 / max(dot(d, v), 0.03));
     col += SKY * (1.0 - exp(-pow(path / 0.1, 1.42))) * 0.55 * smoothstep(-0.25, 0.45, dot(d, sunDir));
+    // 盐闪 (world.js atmosphere.discharge): at night over the salt flat, brief
+    // blue-white corona flickers where the dry wind lifts the salt; ~6 km
+    // cells, each lit for a sixth of a second now and then
+    float saltA = acos(clamp(dot(d, saltCentre), -1.0, 1.0));
+    if (saltA < 0.24 && h >= 0.0) {
+      float night = 1.0 - smoothstep(-0.12, 0.02, mu);
+      float salty = smoothstep(0.42, 0.62, dot(albedo, vec3(0.3, 0.5, 0.2))) * (1.0 - smoothstep(0.17, 0.24, saltA));
+      if (night * salty > 0.0) {
+        vec3 q = d * (radiusM / 6000.0), cell = floor(q);
+        float slot = floor(cloudTime * 6.0 + hash13(cell) * 97.0);
+        float on = step(0.997, hash13(cell + vec3(slot * 0.731, slot * 1.37, 0.0)));
+        vec3 at = (cell + 0.25 + 0.5 * vec3(hash13(cell + 3.1), hash13(cell + 7.7), hash13(cell + 1.3))) * (6000.0 / radiusM);
+        float r = length(d - at) * radiusM, size = max(250.0, 1.8 * fpM);
+        col += vec3(0.55, 0.7, 1.0) * on * night * salty * exp(-r * r / (size * size)) * 2.5;
+      }
+    }
     if (habOn > 0.0) {
       vec3 a = look(habA, l).rgb * habMaskA; vec2 b = look(habB, l).rg * habMaskB;
       float lit = 0.35 + 0.65 * max(nl, 0.0);
@@ -191,6 +265,15 @@ const CLOUD_FS = /* glsl */`
     vec3 col = sunCol * lam * self * thick * 1.3 * day + SKY * 0.07 * day + vec3(0.0025);
     // silver lining: thin cloud against the sun
     col += sunCol * pow(max(dot(-v, sunDir), 0.0), 6.0) * (1.0 - D) * 0.5 * day;
+    // lightning in the southern storm belt's fronts (world.js atmosphere.discharge),
+    // seen on the night side: ~30 km cells of thick cloud flash now and then, twice
+    float latD = lat * 57.29578, belt = smoothstep(-62.0, -52.0, latD) * (1.0 - smoothstep(-38.0, -30.0, latD));
+    if (belt > 0.0 && D > 0.3) {
+      vec3 q = d * 35.0, cell = floor(q); float tt = cloudTime * 2.5 + hash13(cell) * 61.0, slot = floor(tt), ph = fract(tt);
+      float on = step(0.9965, hash13(cell + vec3(slot * 0.37, slot * 1.91, 0.0))) * (smoothstep(0.0, 0.05, ph) * (1.0 - smoothstep(0.08, 0.2, ph)) + 0.7 * smoothstep(0.3, 0.33, ph) * (1.0 - smoothstep(0.36, 0.5, ph)));
+      vec3 at = (cell + 0.5) / 35.0; float r = length(d - normalize(at)) * 35.0;
+      col += vec3(0.75, 0.8, 1.0) * on * belt * smoothstep(0.3, 0.7, D) * exp(-r * r * 6.0) * (1.6 - 1.3 * day);
+    }
     float edge = 1.0 - pow(1.0 - max(dot(d, v), 0.0), 5.0);
     gl_FragColor = vec4(col, (1.0 - exp(-D * 3.4)) * opacity * edge);
     #include <tonemapping_fragment>
@@ -279,6 +362,33 @@ function texFromBitmap(bmp, colorSpace) {
   return t;
 }
 
+// The swirl map as drawn does not wrap: its east and west edges do not meet
+// (they differ ~7x more than neighbouring columns), so wherever u + cloudShift
+// crossed 0 a straight seam ran through the clouds, bent by the flow and slowly
+// drifting with the shift. Here the last B columns are cross-faded into the
+// first ones and dropped, so the map closes on itself; the second copy of the
+// map keeps north at v = 1 as everywhere else.
+export function seamlessCloudData(src, W, H, B = Math.round(W / 24)) {
+  const w = W - B, out = new Uint8Array(w * H);
+  for (let j = 0; j < H; j++) {
+    const row = j * W * 4, o = (H - 1 - j) * w;
+    for (let i = 0; i < w; i++) {
+      let v = src[row + 4 * i];
+      if (i < B) { const t = (i + 0.5) / B, s = t * t * (3 - 2 * t); v = v * s + src[row + 4 * (w + i)] * (1 - s); }
+      out[o + i] = Math.round(v);
+    }
+  }
+  return { w, data: out };
+}
+function seamlessClouds(cloud) {
+  const { w, data } = seamlessCloudData(cloud.data, cloud.w, cloud.h);
+  const t = new THREE.DataTexture(data, w, cloud.h, THREE.RedFormat, THREE.UnsignedByteType);
+  t.wrapS = THREE.RepeatWrapping; t.wrapT = THREE.ClampToEdgeWrapping; t.unpackAlignment = 1;
+  t.minFilter = THREE.LinearMipmapLinearFilter; t.magFilter = THREE.LinearFilter; t.generateMipmaps = true; t.anisotropy = 8;
+  t.needsUpdate = true;
+  return t;
+}
+
 export class PlanetView {
   constructor(renderer) {
     this.renderer = renderer;
@@ -294,10 +404,12 @@ export class PlanetView {
     const res = await fetch(MAPS + 'maps.json');
     if (!res.ok) throw new Error(`${MAPS}maps.json: HTTP ${res.status}`);
     const meta = this.meta = await res.json();
-    let got = 0; const files = ['albedo.png', 'height.png', 'habitat-a.png', 'habitat-b.png'].map((f) => MAPS + f).concat(SOURCE + 'clouds.png');
+    let got = 0; const files = ['albedo.png', 'height.png', 'habitat-a.png', 'habitat-b.png'].map((f) => MAPS + f).concat(SOURCE + 'clouds.png', MAPS + 'currents.png');
     const done = (url) => onProgress(0.1 + 0.75 * (++got / files.length), url);
     onProgress(0.1, 'maps.json');
-    const [albedo, height, ha, hb, cloud] = await Promise.all(files.map((f) => pixels(f, done)));
+    const flowP = fetch(MAPS + 'rivers.json').then((r) => { if (!r.ok) throw new Error(`${MAPS}rivers.json: HTTP ${r.status}`); return r.json(); });
+    const [albedo, height, ha, hb, cloud, currents] = await Promise.all(files.map((f) => pixels(f, done)));
+    const flow = this.flow = await flowP;
     // heights: 16 bits over two bytes -> metres, kept as floats for the readout
     // and uploaded as half floats, with row 0 at the bottom so that v = 1 is north
     const { w, h } = height, [lo, hi] = meta.heightRange, H = this.heights = new Float32Array(w * h), half = new Uint16Array(w * h);
@@ -324,14 +436,18 @@ export class PlanetView {
     this.uniforms = {
       albedoMap: { value: texFromBitmap(albedo.bmp, THREE.SRGBColorSpace) }, heightMap: { value: heightTex },
       habA: { value: texFromBitmap(ha.bmp, THREE.NoColorSpace) }, habB: { value: texFromBitmap(hb.bmp, THREE.NoColorSpace) },
-      cloudMap: { value: texFromBitmap(cloud.bmp, THREE.NoColorSpace) }, climateMap: { value: climateTex },
+      cloudMap: { value: seamlessClouds(cloud) }, climateMap: { value: climateTex },
       sunDir: { value: new THREE.Vector3() }, camPos: { value: new THREE.Vector3() },
       radiusM: { value: meta.radius }, texW: { value: w }, texH: { value: h }, exag: { value: 3 }, relief: { value: 5 },
       cloudShift: { value: 0 }, cloudTime: { value: 0 }, cover: { value: 1 }, cloudShadow: { value: 1 }, cloudAlt: { value: 0 }, habOn: { value: 0 },
       habMaskA: { value: new THREE.Vector3(1, 1, 1) }, habMaskB: { value: new THREE.Vector2(1, 1) },
       tint0: { value: tint('copperCoil') }, tint1: { value: tint('windHarp') }, tint2: { value: tint('tidalVane') }, tint3: { value: tint('frostWeave') }, tint4: { value: tint('saltWindow') },
       pick: { value: new THREE.Vector3(0, 0, 1) }, pickOn: { value: 0 }, pickR: { value: 0.012 },
+      saltCentre: { value: PlanetView.dirOf(meta.saltBasin?.lonDeg ?? 70.9, meta.saltBasin?.latDeg ?? 16.8) },
+      currentMap: { value: currentTexture(currents) }, riverMap: { value: riverTexture(flow.rivers, meta.radius) }, currentScale: { value: flow.currentScale },
+      waveK: { value: [] }, waveP: { value: [] }, waveAnchor: { value: new THREE.Vector3(0, 0, 1) }, seaTime: { value: 0 },
     };
+    this.sea = new Sea(this.uniforms);
     // the globe, drawn only where no tile of the near ground is (stencil bit 1)
     const planet = new THREE.Mesh(cubeSphere(176), new THREE.ShaderMaterial({
       uniforms: this.uniforms, vertexShader: PLANET_VS, fragmentShader: PLANET_FS,
@@ -419,6 +535,7 @@ export class PlanetView {
     const inv = new THREE.Matrix4().copy(this.spin.matrixWorld).invert();
     this.uniforms.sunDir.value.copy(this.sun).transformDirection(inv);
     this.uniforms.camPos.value.copy(this.camera.position).applyMatrix4(inv);
+    this.sea.update(dt, this.uniforms.camPos.value.clone().normalize(), this.meta.radius, zonal);
     // near and far to suit the height: a few metres up, the near plane must come in with the camera
     const d = this.camera.position.length(), alt = Math.max(d - (this.ground ?? 1), 1e-6);
     const near = THREE.MathUtils.clamp(alt * 0.3, 2e-6, 0.002), far = d + 1.2;

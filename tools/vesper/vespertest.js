@@ -10,7 +10,8 @@ import { FLORA, makePlant } from '../../src/vesper/flora/index.js';
 import { toGLB } from '../../src/vesper/flora/glb.js';
 import { vesperBody, vesperPlanet } from './fixture.js';
 import fs from 'node:fs';
-import { unpackSnapshot, terrainField, buildTile, tileIndex } from '../../src/vesper/viewer/terrain-field.js';
+import { unpackSnapshot, terrainField, buildTile, tileIndex, prepareRivers, faceDir as faceDirOf } from '../../src/vesper/viewer/terrain-field.js';
+import { seamlessCloudData } from '../../src/vesper/viewer/planet-view.js';
 
 let passed = 0;
 const ok = (name, fn) => { fn(); passed++; console.log('  ok', name); };
@@ -138,6 +139,34 @@ console.log('Viewer terrain (design/vesper/viewer/terrain.*, src/vesper/viewer/t
     assert.ok(t.skirt.slice(0, (N + 1) ** 2).every((v) => v === 0) && t.skirt.slice((N + 1) ** 2).every((v) => v > 0));
     for (const i of tileIndex(N)) assert.ok(i < nv);
     near(t.h[0], planet.height(new Vector3(...t.dir.slice(0, 3)).normalize(), t.freq), 0.05, 'corner height');
+  });
+  ok('rivers: a few, each from land down to the sea, and a tile on one finds its water', () => {
+    const json = JSON.parse(fs.readFileSync('design/vesper/viewer/rivers.json', 'utf8'));
+    assert.ok(json.rivers.length >= 3 && json.rivers.length <= 8, 'a few rivers');
+    for (const r of json.rivers) {
+      const P = r.points, dir = (p) => directionOf(p[0], p[1]);
+      assert.ok(planet.height(dir(P[0]), planet.fullMaxFreq) > 0, 'rises on land');
+      assert.ok(P.every((p) => p[2] > 0 && p[2] < 1000 && p[3] > 0), 'widths and speeds');
+    }
+    field.rivers = prepareRivers(json);
+    // a tile 20 m a vertex across the middle of the first river: its own water is there
+    const P = json.rivers[0].points[Math.floor(json.rivers[0].points.length / 2)], d = directionOf(P[0], P[1]);
+    let wet = 0, best = { c: -2 };
+    for (let f = 0; f < 6; f++) for (let iy = 0; iy < 64; iy++) for (let ix = 0; ix < 64; ix++) {
+      const n = 64, a = -1 + (ix + 0.5) * 2 / n, b = -1 + (iy + 0.5) * 2 / n, o = {};
+      faceDirOf(f, a, b, o); const c = o.x * d.x + o.y * d.y + o.z * d.z; if (c > best.c) best = { c, f, ix, iy };
+    }
+    const t = buildTile(field, { face: best.f, level: 6, ix: best.ix, iy: best.iy, N: 32 });
+    for (let k = 0; k < 33 * 33; k++) if (t.riv[4 * k + 1] < 0) wet++;
+    field.rivers = null;
+    assert.ok(wet > 0, 'some ground under the river');
+    assert.ok(t.riv.every(Number.isFinite) && t.flow.every(Number.isFinite));
+  });
+  ok('the swirl map closes on itself east to west', () => {
+    const W = 64, H = 4, src = new Uint8Array(W * H * 4);
+    for (let j = 0; j < H; j++) for (let i = 0; i < W; i++) src[4 * (j * W + i)] = i * 4;   // a ramp: worst case at the wrap
+    const { w, data } = seamlessCloudData(src, W, H, 8);
+    for (let j = 0; j < H; j++) assert.ok(Math.abs(data[j * w] - data[j * w + w - 1]) <= 6, 'no step at the wrap');
   });
 }
 
