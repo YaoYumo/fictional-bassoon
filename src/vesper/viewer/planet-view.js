@@ -506,7 +506,8 @@ export class PlanetView {
     }
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.BufferAttribute(p, 3)); g.setAttribute('color', new THREE.BufferAttribute(c, 3));
-    return new THREE.Points(g, new THREE.PointsMaterial({ size: 1.6, sizeAttenuation: false, vertexColors: true, depthWrite: false }));
+    // added, so that fading them out (in the air, by day) can never darken the sky
+    return new THREE.Points(g, new THREE.PointsMaterial({ size: 1.6, sizeAttenuation: false, vertexColors: true, depthWrite: false, transparent: true, blending: THREE.AdditiveBlending }));
   }
 
   // terrain exaggeration; the cloud deck (tops ~5.5 km, under the highest rims) rises with it
@@ -565,7 +566,7 @@ export class PlanetView {
     this.skyUniforms.amount.value = inAir; this.sky.visible = inAir > 0.002;
     this.skyUniforms.up.value.copy(this.camera.position).normalize();
     this.sky.position.copy(this.camera.position); this.sky.scale.setScalar(far * 0.8); this.sky.updateMatrixWorld();
-    this.starField.material.opacity = 1 - inAir; this.starField.material.transparent = inAir > 0;
+    this.starField.material.opacity = 1 - inAir; this.starField.visible = inAir < 0.995;
   }
   render() { this.renderer.render(this.scene, this.camera); }
 }

@@ -340,7 +340,7 @@ renderer.setAnimationLoop(() => {
     planet.clouds.visible = $('opt-clouds').checked && va < 0.999;
     planet.cloudUniforms.opacity.value = 0.95 * (1 - va);
     planet.render();
-    vol.render(planet.camera, va);
+    vol.render(planet.camera, va, tiles);
     placeLabels();
   } else {
     plantOrbit.update(dt);

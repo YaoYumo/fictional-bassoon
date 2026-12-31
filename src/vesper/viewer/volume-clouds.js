@@ -13,8 +13,12 @@
 // Cost: the march runs at a fraction of the screen resolution with a per-
 // frame jitter, and a temporal pass reprojects and blends the last frames
 // (history clamped to the current neighbourhood, so it does not ghost).
-// The terrain's distance comes from a small depth pass, so peaks cut into
-// the clouds. Needs EXT_color_buffer_float; without it the 2D deck stays.
+// The terrain's distance comes from a small depth pass (the near ground's
+// tiles where there are any, else the globe), so peaks cut into the clouds;
+// no cloud forms inside the ground, and it thins out over the last stretch
+// above it, so a cloud meets a slope softly instead of in a hard line; and
+// far clouds sink into the haze as the far ground does.
+// Needs EXT_color_buffer_float; without it the 2D deck stays.
 import * as THREE from 'three';
 import { CLOUD_GLSL } from './clouds.js';
 import { cloudNoise } from './noise3d.js';
@@ -41,9 +45,9 @@ const MARCH_FS = /* glsl */`
   #define PI 3.141592653589793
   struct Look { vec2 uv; vec2 dx; vec2 dy; };
   ${CLOUD_GLSL}
-  uniform sampler2D depthMap; uniform sampler3D noiseVol;
+  uniform sampler2D depthMap, heightMap; uniform sampler3D noiseVol;
   uniform mat4 invPVS; uniform vec3 camPos, sunDir;
-  uniform float rBot, rTop, exag, sigmaK, noiseScale, pxRad, frame;
+  uniform float rBot, rTop, exag, sigmaK, noiseScale, pxRad, frame, radiusM;
   uniform int maxSteps, lightSteps;
   varying vec2 vUv;
   const vec3 SKY = vec3(0.30, 0.56, 1.0);
@@ -57,9 +61,15 @@ const MARCH_FS = /* glsl */`
     float r = length(p); hN = (r - rBot) / (rTop - rBot);
     if (hN <= 0.0 || hN >= 1.0) return 0.0;
     vec3 d = p / r; float lat = asin(clamp(d.y, -1.0, 1.0));
-    float f = cloudFieldAt(vec2(atan(d.x, d.z) / (2.0 * PI) + 0.5, lat / PI + 0.5), lat, lod);
+    vec2 uv = vec2(atan(d.x, d.z) / (2.0 * PI) + 0.5, lat / PI + 0.5);
+    float f = cloudFieldAt(uv, lat, lod);
     column = f;
     float cov = smoothstep(0.03, 0.55, f);
+    if (cov < 0.02) return 0.0;
+    // none inside the ground (as the globe draws it, exaggerated), thinning
+    // out over the last ~1.3 km (x exag) above it: a cloud wraps a slope
+    float gr = 1.0 + max(textureLod(heightMap, uv, 0.0).r, 0.0) * exag / radiusM;
+    cov *= smoothstep(gr, gr + 0.17 * (rTop - rBot), r);
     if (cov < 0.02) return 0.0;
     // fuller columns tower higher; rounded bases, softer tops
     float top = mix(0.28, 1.0, clamp(f * 1.05, 0.0, 1.0));
@@ -87,8 +97,8 @@ const MARCH_FS = /* glsl */`
     float t0 = max(tt.x, 0.0), t1 = tt.y;
     vec2 tb = sphere(ro, rd, rBot);
     if (tb.x > 0.0) t1 = min(t1, tb.x);           // the near side of the shell only
-    float g = textureLod(depthMap, vUv, 0.0).r;
-    if (g > 0.0) t1 = min(t1, 1.0 / g);           // stop at the ground
+    float g = textureLod(depthMap, vUv, 0.0).r, tg = g > 0.0 ? 1.0 / g : 1e9;
+    t1 = min(t1, tg);                             // stop at the ground
     if (t1 <= t0) return;
     float H = rTop - rBot, len = t1 - t0;
     int n = int(clamp(len / H * 20.0, 12.0, float(maxSteps)));
@@ -99,8 +109,10 @@ const MARCH_FS = /* glsl */`
     float T = 1.0; vec3 L = vec3(0.0);
     for (int i = 0; i < 160; i++) {
       if (i >= n || T < 0.02) break;
-      vec3 p = ro + rd * (t0 + (float(i) + jit) * dt);
-      float dens = density(p, lod, true);
+      float t = t0 + (float(i) + jit) * dt;
+      vec3 p = ro + rd * t;
+      // and softly where the ray meets it: the fine ground is not the globe
+      float dens = density(p, lod, true) * smoothstep(0.0, 0.05 * H, tg - t);
       if (dens <= 0.002) continue;
       float h0 = hN;
       vec3 up = normalize(p); float sunUp = dot(up, sunDir);
@@ -116,6 +128,11 @@ const MARCH_FS = /* glsl */`
       vec3 sunCol = mix(vec3(1.0, 0.45, 0.24), vec3(1.0, 0.97, 0.92), smoothstep(-0.02, 0.3, sunUp));
       float day = smoothstep(-0.12, 0.2, sunUp);
       vec3 S = sunCol * lit * 2.5 * (phase * beer + 0.55 * ms) + SKY * day * (0.06 + 0.12 * h0) + vec3(0.002);
+      // the haze between, as over the far ground (planet-view.js): along the
+      // way through the air, toward the pale sky at the horizon
+      float path = min(t, 0.012 / max(abs(dot(up, rd)), 0.03));
+      float hz = 1.0 - exp(-pow(path / 0.1, 1.42));
+      S = mix(S, vec3(0.62, 0.72, 0.86) * day * 0.9, hz * 0.85);
       float tr = exp(-dens * sigmaK * dt);
       L += T * S * (1.0 - tr);
       T *= tr;
@@ -184,11 +201,15 @@ export class VolumeClouds {
     this.depthMat = new THREE.ShaderMaterial({ uniforms: { heightMap: U.heightMap, exag: U.exag, radiusM: U.radiusM, camPos: U.camPos }, vertexShader: planet.planet.material.vertexShader, fragmentShader: DEPTH_FS });
     this.depthMesh = new THREE.Mesh(planet.planet.geometry, this.depthMat);
     this.depthMesh.matrixAutoUpdate = false;
+    // the near ground's tiles, drawn first, keep the globe out where they are (stencil), as on screen
+    const stencil = (ref, func, pass) => ({ stencilWrite: true, stencilRef: ref, stencilFunc: func, stencilWriteMask: pass === THREE.KeepStencilOp ? 0 : 0xff, stencilFail: THREE.KeepStencilOp, stencilZFail: THREE.KeepStencilOp, stencilZPass: pass });
+    Object.assign(this.depthMat, stencil(1, THREE.NotEqualStencilFunc, THREE.KeepStencilOp));
+    this.tileDepthMat = new THREE.ShaderMaterial({ uniforms: this.depthMat.uniforms, vertexShader: planet.tileMaterial.vertexShader, fragmentShader: DEPTH_FS, ...stencil(1, THREE.AlwaysStencilFunc, THREE.ReplaceStencilOp) });
     this.depthScene = new THREE.Scene(); this.depthScene.add(this.depthMesh);
 
     this.marchU = {
       cloudMap: U.cloudMap, climateMap: U.climateMap, cloudShift: U.cloudShift, cloudTime: U.cloudTime, cover: U.cover,
-      depthMap: { value: null }, noiseVol: { value: vol }, invPVS: { value: new THREE.Matrix4() }, camPos: U.camPos, sunDir: U.sunDir,
+      depthMap: { value: null }, heightMap: U.heightMap, radiusM: U.radiusM, noiseVol: { value: vol }, invPVS: { value: new THREE.Matrix4() }, camPos: U.camPos, sunDir: U.sunDir,
       rBot: { value: 1 }, rTop: { value: 1.01 }, exag: U.exag, sigmaK: { value: 1 }, noiseScale: { value: 1062 / 52 }, pxRad: { value: 0.001 }, frame: { value: 0 },
       maxSteps: { value: 48 }, lightSteps: { value: 5 },
     };
@@ -215,14 +236,14 @@ export class VolumeClouds {
     this.w = w; this.h = h; this.fresh = true;
     for (const t of [this.depthRT, this.marchRT, this.histA, this.histB]) t?.dispose();
     const rt = (opts) => new THREE.WebGLRenderTarget(w, h, { depthBuffer: false, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, generateMipmaps: false, ...opts });
-    this.depthRT = rt({ type: THREE.FloatType, format: THREE.RedFormat, depthBuffer: true, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter });
+    this.depthRT = rt({ type: THREE.FloatType, format: THREE.RedFormat, depthBuffer: true, stencilBuffer: true, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter });
     this.marchRT = rt({ type: THREE.HalfFloatType });
     this.histA = rt({ type: THREE.HalfFloatType }); this.histB = rt({ type: THREE.HalfFloatType });
     this.accumU.texel.value.set(1 / w, 1 / h);
   }
 
-  /** Draw over what is already on screen. `amount` 0..1 fades the whole layer. */
-  render(camera, amount) {
+  /** Draw over what is already on screen. `amount` 0..1 fades the whole layer; `tiles` the near ground (terrain-tiles.js). */
+  render(camera, amount, tiles = null) {
     if (!this.supported || amount <= 0.001) { this.fresh = true; return; }
     this.ensure();
     const r = this.renderer, p = this.planet, U = p.uniforms, M = this.marchU, q = this.quality;
@@ -242,7 +263,13 @@ export class VolumeClouds {
     r.setClearColor(0x000000, 0); r.autoClear = true;
     // 1. the terrain's distance
     this.depthMesh.matrix.copy(p.spin.matrixWorld); this.depthMesh.matrixWorldNeedsUpdate = true;
-    r.setRenderTarget(this.depthRT); r.render(this.depthScene, camera);
+    r.setRenderTarget(this.depthRT); r.clear(true, true, true); r.autoClear = false;
+    const drawn = [];
+    for (const t of tiles?.tiles.values() ?? []) if (t.mesh.visible) { drawn.push([t.mesh, t.mesh.material]); t.mesh.material = this.tileDepthMat; }
+    if (drawn.length) r.render(tiles.group, camera);
+    for (const [m, mat] of drawn) m.material = mat;
+    r.render(this.depthScene, camera);
+    r.autoClear = true;
     // 2. march
     M.depthMap.value = this.depthRT.texture;
     r.setRenderTarget(this.marchRT); r.render(this.marchScene, this.quadCam);

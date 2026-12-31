@@ -155,6 +155,13 @@ loading screen says why.
     river's own water shows. The names are not in the Atlas (`src/vesper/rivers.js`, `canon: false`)
     and can be changed. They are tied to the rivers by their mouths, so a re-bake keeps them.
     Labels sit on the drawn ground and hide behind the horizon.
+- **Clouds against the ground:** the volume's depth pass now draws the near ground's tiles (the
+  globe only where there are none, through the same stencil as on screen). Before this, low down
+  the clouds were cut by the coarse globe: they showed through near ridges and were sliced flat
+  along the horizon. No cloud forms inside the ground (the globe's exaggerated heights), and a
+  cloud thins out over the last ~1.3 km (×exag) above it and where a ray meets the fine ground,
+  so it wraps a slope instead of ending in a hard line. Far clouds take the same haze as the far
+  ground, toward the pale horizon sky. The stars are added (never darken) and are off in the air.
 - **Near-ground tiles:** the walk down the tile tree marks every tile it passes as in use, the
   parents of drawn tiles included. Only tiles unused for a frame are evicted, over a soft cap of
   1,200. Before this, a full cache dropped parents and rebuilt them every frame, so the ground kept
