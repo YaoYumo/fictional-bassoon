@@ -200,9 +200,13 @@ loading screen says why.
   - Sea: the wave trains now lift the near sea's vertices too (only trains long enough for the
     vertices there, calmed over the last 4 m of depth). Each train comes in groups, and the long
     trains spread wider about the wind, so the crests are less like corduroy. Whitecaps sit on
-    the crests where the wind is strong, in patches drifting downwind. From far off they are only
-    a share, a faint whitening of the windy belts. On the tiles, surf lines come in along the
-    depth's contours over the last 6 m, with a wash at the edge.
+    the highest crests of a group where the wind is strong, in patches drifting downwind and
+    broken into foam. They show only once the waves that carry the energy are resolved, below
+    ~2.5 m a pixel. Drawn from the longest trains alone (seen from a few km up), their crests had
+    made regular diagonal stripes of foam all over the sea. Farther off they are only a share, a
+    faint whitening of the windy belts. On the tiles, surf lines come in along the depth's
+    contours over the last 6 m, with a wash at the edge, below ~5 m a pixel (from higher up they
+    had left a brown band along every coast).
   - Rivers close by: deep and dark in the channel, the bed showing toward the banks. Foam streaks
     are drawn out down the current at its pace, white water where it runs fast, and a lace of
     foam along the banks.

@@ -229,29 +229,35 @@ const PLANET_FS = /* glsl */`
         // the seabed seen through the water: dimmer and less green than ground
         // in the open air would be, the shelves muted as on the atlas
         base = mix(vec3(dot(col, vec3(0.3, 0.5, 0.2))), col, 0.8) * vec3(0.62, 0.62, 0.68);
-        // whitecaps: on the crests, where the wind is strong, in patches
-        // drawn out downwind and drifting; from far off only their share of
-        // the sea (a few per cent in the windy belts), as a faint whitening
-        float windy = smoothstep(0.75, 1.15, amp), seen = 1.0 - smoothstep(4.0, 25.0, fpM);
-        float far = windy * 0.035;
+        // whitecaps: where the wind is strong, on the highest crests of a wave
+        // group, in patches drawn out downwind and drifting, broken up into
+        // foam. Only once the waves that carry the energy (tens of metres)
+        // are resolved: with only the longest trains in the pixel, their
+        // crests made regular stripes of foam all over the sea. Farther off
+        // only their share of the sea, a faint whitening of the windy belts.
+        float windy = smoothstep(0.75, 1.15, amp), seen = 1.0 - smoothstep(0.6, 2.5, fpM);
+        float far = windy * 0.02;
         float near = 0.0;
-        if (seen > 0.0) {
+        if (seen > 0.0 && windy > 0.0) {
           float crest = eta / (0.35 * amp * 1.4);
-          float patches = carried(wp / 9.0, (cur + 1.2 * eastAt(d) * sign(zonal(lat))) * (10.0 / 9.0), 10.0, fpM / 9.0);
-          near = smoothstep(0.55, 1.0, crest + 0.9 * patches) * smoothstep(0.35, 1.0, windy + 0.3);
+          vec3 drift = (cur + 1.2 * eastAt(d) * sign(zonal(lat))) * (10.0 / 12.0);
+          float patches = carried(wp / 12.0, drift, 10.0, fpM / 12.0);
+          float lace = carried(wp / 2.2 + 5.0, drift * (12.0 / 2.2), 10.0, fpM / 2.2);
+          near = smoothstep(1.15, 2.1, crest + 0.8 * patches) * smoothstep(0.0, 0.25, patches + 0.1) * smoothstep(-0.1, 0.25, lace) * windy;
         }
         foam = mix(far, near, seen);
   #ifdef TILE
         // the surf: lines of broken water coming in over the last few metres of
-        // depth, each along the depth's own contours, and the wash at the edge
-        float depth = -h;
-        if (depth < 6.0) {
+        // depth, each along the depth's own contours, and the wash at the edge;
+        // only close enough to draw them (from high up the coast kept a band)
+        float depth = -h, surfSeen = 1.0 - smoothstep(1.5, 5.0, fpM);
+        if (depth < 6.0 && surfSeen > 0.0) {
           float ph = sqrt(depth / 6.0) * 4.0 + seaTime / 11.0, aw = fwidth(ph);
-          float line = smoothstep(0.62, 0.92, 0.5 + 0.5 * sin(6.2831853 * ph)) ;
+          float line = smoothstep(0.62, 0.92, 0.5 + 0.5 * sin(6.2831853 * ph));
           float br = 0.6 + 0.4 * sin(dot(vDetail, detE) * 0.05 + dot(vDetail, detN) * 0.031 + seaTime * 0.2);
-          line = mix(line, 0.18, smoothstep(0.15, 0.45, aw));
-          float wash = 1.0 - smoothstep(0.05, 0.5 + 2.0 * aw, depth);
-          foam = max(foam, max(line * br * (1.0 - smoothstep(2.0, 6.0, depth)) * 0.85, wash * 0.9) * smoothstep(0.0, 0.6, amp));
+          line = mix(line, 0.08, smoothstep(0.15, 0.45, aw));
+          float wash = 1.0 - smoothstep(0.05, 0.4, depth);
+          foam = max(foam, max(line * br * (1.0 - smoothstep(2.0, 6.0, depth)) * 0.7, wash * 0.85) * smoothstep(0.0, 0.6, amp) * surfSeen);
         }
   #endif
       } else {
