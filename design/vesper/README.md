@@ -155,6 +155,22 @@ loading screen says why.
     river's own water shows. The names are not in the Atlas (`src/vesper/rivers.js`, `canon: false`)
     and can be changed. They are tied to the rivers by their mouths, so a re-bake keeps them.
     Labels sit on the drawn ground and hide behind the horizon.
+- **Art pass** (planet-view.js, volume-clouds.js, clouds.js, terrain-field.js):
+  - Specks: the bake samples colorAt once per texel, and about one land texel in fifteen came out
+    as a lone speck of another colour, which read as dandruff from orbit. `polish-albedo.py` gives
+    such a texel its neighbours' median; lines like the drainage keep two like neighbours and stay.
+    Tiles coarser than 12 m a vertex do the same, except at their edges, so that two tiles still meet.
+  - Ground close up (tiles, below ~40 m a pixel): mottling at ~60 m and ~9 m, layered greyer rock
+    on steep slopes, and a fine bump of a few metres that a low sun picks out. Each scale fades out
+    before it can alias.
+  - Seabed: dimmer and less green under the water, so the shelves read muted, as on the atlas.
+  - Haze from inside the air: the far ground takes the colour of the sky at the horizon behind it
+    (the sky shader's own colour, warmer toward the sun), not a blue added on top, which had
+    turned red mountains violet. From orbit nothing changes.
+  - Clouds from the side: from low down or at the limb, the columns come from a blurrier mip of
+    the swirl map. Before this, each texel stood up as a thin tower, a streak top to bottom. The
+    noise height is squeezed by sqrt(exag) instead of exag, so towers are not stretched tall.
+    The swirl and climate maps are read with smoothed bilinear filtering (Quilez).
 - **Clouds against the ground:** the volume's depth pass now draws the near ground's tiles (the
   globe only where there are none, through the same stencil as on screen). Before this, low down
   the clouds were cut by the coarse globe: they showed through near ridges and were sliced flat
@@ -186,6 +202,7 @@ Rebake the maps after changing the chart, palette or habitat rules. The maps tak
 
 ```
 node tools/vesper/bake-viewer.js --w 2048 --hw 1024 --threads 2
+python3 tools/vesper/polish-albedo.py # takes the lone specks out of albedo.png, ~5 s
 node tools/vesper/bake-terrain.js
 node tools/vesper/bake-flow.js        # currents.png + rivers.json, ~2 s (after the two above)
 ```

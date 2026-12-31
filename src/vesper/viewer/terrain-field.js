@@ -167,6 +167,12 @@ export function buildTile(field, { face, level, ix, iy, N = 32 }) {
     riverAt(near, ux, uy, uz, R, RV[k], FX[k], FY[k], FZ[k], spacing * R, riv, flow, o);
     lo = Math.min(lo, H[k]); hi = Math.max(hi, H[k]);
   }
+  // a tile coarser than the ground's finest colour (gravel, pits, the beds of
+  // brooks) samples it into lone specks of another colour: give them their
+  // neighbours' median (as tools/vesper/polish-albedo.py does the globe's).
+  // Lines keep two like neighbours and stay; the edges stay as they are, so
+  // that two tiles still meet
+  if (spacing * R > 12) for (let pass = 0; pass < 2; pass++) despeckle(rgb, h, n1);
   // skirt: bottom, right, top, left edges, N vertices each
   const edge = [];
   for (let i = 0; i < N; i++) edge.push(i);                       // bottom (j = 0)
@@ -196,6 +202,25 @@ export function prepareRivers(json) {
   return Float64Array.from(seg);
 }
 const SEG = 10;
+const NB = [-1, 1, 0, 0, -1, 1, -1, 1], NBj = [0, 0, -1, 1, -1, -1, 1, 1], VAL = new Float32Array(8);
+function despeckle(rgb, h, n1) {
+  const src = rgb.slice(0, n1 * n1 * 4), med = [0, 0, 0];
+  for (let j = 1; j < n1 - 1; j++) for (let i = 1; i < n1 - 1; i++) {
+    const o = j * n1 + i; if (h[o] < 0) continue;
+    for (let t = 0; t < 3; t++) {
+      for (let q = 0; q < 8; q++) VAL[q] = src[4 * ((j + NBj[q]) * n1 + i + NB[q]) + t];
+      VAL.sort(); med[t] = (VAL[3] + VAL[4]) / 2;
+    }
+    const off = Math.abs(src[4 * o] - med[0]) + Math.abs(src[4 * o + 1] - med[1]) + Math.abs(src[4 * o + 2] - med[2]);
+    if (off <= 26) continue;
+    let same = 0;
+    for (let q = 0; q < 8 && same < 2; q++) {
+      const p = 4 * ((j + NBj[q]) * n1 + i + NB[q]);
+      if (Math.abs(src[p] - src[4 * o]) + Math.abs(src[p + 1] - src[4 * o + 1]) + Math.abs(src[p + 2] - src[4 * o + 2]) < 15) same++;
+    }
+    if (same < 2) { rgb[4 * o] = med[0]; rgb[4 * o + 1] = med[1]; rgb[4 * o + 2] = med[2]; }
+  }
+}
 function riversNear(S, C, angle) {
   const out = [], c = Math.cos(Math.min(angle, Math.PI));
   for (let s = 0; s < S.length; s += SEG) {

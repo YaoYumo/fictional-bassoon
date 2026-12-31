@@ -151,16 +151,25 @@ export const CLOUD_GLSL = /* glsl */`
     float c = swirls(l, lat), k = textureGrad(climateMap, l.uv, l.dx, l.dy).r;
     return c * mix(0.45, 1.45, k) * cover;
   }
+  // one bilinear fetch, but smooth across the texels (Quilez): plain bilinear
+  // has kinks at every texel edge, and the clouds' sharp thresholds turn
+  // those into stair steps along the edge of a cloud seen close by (further
+  // off, the coarser mips blur them anyway)
+  float smoothLod(sampler2D t, vec2 uv, float lod) {
+    vec2 res = vec2(textureSize(t, 0)), p = uv * res + 0.5, i = floor(p), f = p - i;
+    f = f * f * (3.0 - 2.0 * f);
+    return textureLod(t, (i + f - 0.5) / res, lod).r;
+  }
   // the same at an explicit mip level, for the ray marcher (no derivatives inside a loop)
   float swirlsAt(vec2 uv0, float lat, float lod) {
     float t = cloudTime * 0.012;
     float p0 = fract(t), p1 = fract(t + 0.5), w0 = 1.0 - abs(2.0 * p0 - 1.0);
     vec2 flow = vec2(zonal(lat) * 0.022, 0.0), uv = uv0 + vec2(cloudShift, 0.0);
-    return mix(textureLod(cloudMap, uv - flow * (p1 - 0.5), lod).r, textureLod(cloudMap, uv - flow * (p0 - 0.5), lod).r, w0);
+    return mix(smoothLod(cloudMap, uv - flow * (p1 - 0.5), lod), smoothLod(cloudMap, uv - flow * (p0 - 0.5), lod), w0);
   }
   float cloudFieldAt(vec2 uv, float lat, float lod) {
     // the climate map is 6x coarser than the swirl map
-    return swirlsAt(uv, lat, lod) * mix(0.45, 1.45, textureLod(climateMap, uv, max(lod - 2.58, 0.0)).r) * cover;
+    return swirlsAt(uv, lat, lod) * mix(0.45, 1.45, smoothLod(climateMap, uv, max(lod - 2.58, 0.0))) * cover;
   }
   float cloudDensity(float field, vec3 d, float px, int octaves) {
     float n = fbm(d * 70.0 + vec3(0.0, cloudTime * 0.004, 0.0), octaves, px * 70.0);

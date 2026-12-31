@@ -72,7 +72,7 @@ const PLANET_FS = /* glsl */`
   uniform vec3 habMaskA; uniform vec2 habMaskB;
   uniform vec3 tint0, tint1, tint2, tint3, tint4;
   uniform vec3 pick, saltCentre; uniform float pickOn, pickR;
-  uniform float riverMark;
+  uniform float riverMark, inAir;
   varying vec3 vDir, vPos;
   #ifdef TILE
   varying vec3 vAlbedo, vNormal, vFlow; varying float vH; varying vec4 vRiv;
@@ -90,6 +90,32 @@ const PLANET_FS = /* glsl */`
   #ifdef TILE
     vec3 albedo = vAlbedo; float h = vH;
     vec3 n = h < 0.0 ? d : normalize(vNormal);
+    // close by, what the tile's vertices cannot hold: mottled ground at a few
+    // scales (~60 m, ~9 m), layered rock on steep slopes, and a fine bump that
+    // the sun picks out. Each scale fades out before a pixel can alias it.
+    if (h >= 0.0) {
+      float fpD = footprint(l, lat) * radiusM;
+      if (fpD < 40.0) {
+        float near = 1.0 - smoothstep(12.0, 40.0, fpD);
+        vec3 q = d * radiusM;
+        float m1 = fbm(q / 60.0, 3, fpD / 60.0), m2 = fbm(q / 9.0, 3, fpD / 9.0);
+        float steep = smoothstep(0.18, 0.45, 1.0 - dot(n, d));
+        // rock: darker, greyer, in beds a few metres thick that wander a little
+        float bed = sin((h + m1 * 18.0) / 3.2) * 0.5 + 0.5;
+        bed *= 1.0 - smoothstep(0.4, 1.0, fpD / 3.2);
+        vec3 rock = mix(vec3(dot(albedo, vec3(0.3, 0.5, 0.2))), albedo, 0.55) * (0.72 + 0.22 * bed);
+        albedo = mix(albedo, rock, steep * near);
+        // mottling: brighter, yellower sand against darker, redder grit
+        float m = m1 * 0.9 + m2 * 0.6;
+        albedo *= max(1.0 + near * m * vec3(0.75, 0.85, 1.0), 0.4);
+        // the bump: a few metres of hummock and gravel, its slope by differences a footprint apart
+        vec3 t1 = normalize(cross(abs(d.y) < 0.9 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0), d)), t2 = cross(d, t1);
+        float e = max(fpD, 0.25), sc = 4.0;
+        float b0 = fbm(q / sc, 3, fpD / sc);
+        float bx = fbm((q + t1 * e) / sc, 3, fpD / sc), by = fbm((q + t2 * e) / sc, 3, fpD / sc);
+        n = normalize(n - (0.9 + 0.8 * steep) * near * ((bx - b0) * t1 + (by - b0) * t2) * sc / e * 0.35);
+      }
+    }
   #else
     vec3 albedo = look(albedoMap, l).rgb;
     float h = look(heightMap, l).r;
@@ -149,7 +175,9 @@ const PLANET_FS = /* glsl */`
         // close by: ripples drifting with the current
         g += ripples(d, cur + 0.6 * eastAt(d) * sign(zonal(lat)), 5.0, 8.0, fpM);
         wn = normalize(d - g);
-        base = col;
+        // the seabed seen through the water: dimmer and less green than ground
+        // in the open air would be, the shelves muted as on the atlas
+        base = mix(vec3(dot(col, vec3(0.3, 0.5, 0.2))), col, 0.8) * vec3(0.62, 0.62, 0.68);
       } else {
         // a river: ripples carried down it at its own pace, rougher where it runs fast
         float sp = length(rflow);
@@ -192,7 +220,17 @@ const PLANET_FS = /* glsl */`
     // long at the limb, short straight down, and only as long as the way there
     // when close to the ground
     float path = min(length(camPos - vPos), 0.012 / max(dot(d, v), 0.03));
-    col += SKY * (1.0 - exp(-pow(path / 0.1, 1.42))) * 0.55 * smoothstep(-0.25, 0.45, dot(d, sunDir));
+    float air = 1.0 - exp(-pow(path / 0.1, 1.42));
+    vec3 seen = col + SKY * air * 0.55 * smoothstep(-0.25, 0.45, dot(d, sunDir));
+    if (inAir > 0.0) {
+      // from inside the air the far ground goes the colour of the sky at the
+      // horizon behind it (the sky shader's), warmer toward the sun
+      vec3 cu = normalize(camPos); float muC = dot(cu, sunDir), dayC = smoothstep(-0.12, 0.25, muC);
+      vec3 sunCol = mix(vec3(1.0, 0.55, 0.3), vec3(1.0, 0.95, 0.88), smoothstep(0.0, 0.35, muC));
+      vec3 hz = vec3(0.62, 0.72, 0.86) * dayC + sunCol * pow(max(dot(-v, sunDir), 0.0), 6.0) * 0.25 * dayC;
+      seen = mix(seen, mix(col, hz, air * 0.82), inAir);
+    }
+    col = seen;
     // 盐闪 (world.js atmosphere.discharge): at night over the salt flat, brief
     // blue-white corona flickers where the dry wind lifts the salt; ~6 km
     // cells, each lit for a sixth of a second now and then
@@ -456,7 +494,7 @@ export class PlanetView {
       cloudShift: { value: 0 }, cloudTime: { value: 0 }, cover: { value: 1 }, cloudShadow: { value: 1 }, cloudAlt: { value: 0 }, habOn: { value: 0 },
       habMaskA: { value: new THREE.Vector3(1, 1, 1) }, habMaskB: { value: new THREE.Vector2(1, 1) },
       tint0: { value: tint('copperCoil') }, tint1: { value: tint('windHarp') }, tint2: { value: tint('tidalVane') }, tint3: { value: tint('frostWeave') }, tint4: { value: tint('saltWindow') },
-      pick: { value: new THREE.Vector3(0, 0, 1) }, pickOn: { value: 0 }, pickR: { value: 0.012 }, riverMark: { value: 0 },
+      pick: { value: new THREE.Vector3(0, 0, 1) }, pickOn: { value: 0 }, pickR: { value: 0.012 }, riverMark: { value: 0 }, inAir: { value: 0 },
       saltCentre: { value: PlanetView.dirOf(meta.saltBasin?.lonDeg ?? 70.9, meta.saltBasin?.latDeg ?? 16.8) },
       currentMap: { value: currentTexture(currents) }, riverMap: { value: riverTexture(flow.rivers, meta.radius) }, currentScale: { value: flow.currentScale },
       waveK: { value: [] }, waveP: { value: [] }, waveAnchor: { value: new THREE.Vector3(0, 0, 1) }, seaTime: { value: 0 },
@@ -563,7 +601,7 @@ export class PlanetView {
     // inside the air: the sky comes up as the shell's glow goes
     const inAir = 1 - THREE.MathUtils.smoothstep(alt, 0.006, 0.05);
     this.airUniforms.fade.value = THREE.MathUtils.smoothstep(d, 1.05, 1.09);
-    this.skyUniforms.amount.value = inAir; this.sky.visible = inAir > 0.002;
+    this.skyUniforms.amount.value = inAir; this.sky.visible = inAir > 0.002; this.uniforms.inAir.value = inAir;
     this.skyUniforms.up.value.copy(this.camera.position).normalize();
     this.sky.position.copy(this.camera.position); this.sky.scale.setScalar(far * 0.8); this.sky.updateMatrixWorld();
     this.starField.material.opacity = 1 - inAir; this.starField.visible = inAir < 0.995;

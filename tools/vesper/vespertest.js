@@ -144,6 +144,18 @@ console.log('Viewer terrain (design/vesper/viewer/terrain.*, src/vesper/viewer/t
     for (const i of tileIndex(N)) assert.ok(i < nv);
     near(t.h[0], planet.height(new Vector3(...t.dir.slice(0, 3)).normalize(), t.freq), 0.05, 'corner height');
   });
+  ok('a coarse tile has no lone specks of colour (they alias into dandruff)', () => {
+    const N = 64, n1 = N + 1, t = buildTile(field, { face: 0, level: 8, ix: 128, iy: 85, N });
+    let specks = 0, land = 0;
+    for (let j = 1; j < N; j++) for (let i = 1; i < N; i++) {
+      const o = j * n1 + i; if (t.h[o] < 0) continue; land++;
+      const nb = [-1, 1, -n1, n1, -n1 - 1, -n1 + 1, n1 - 1, n1 + 1].map((k) => o + k);
+      const dist = (p) => Math.abs(t.rgb[4 * p] - t.rgb[4 * o]) + Math.abs(t.rgb[4 * p + 1] - t.rgb[4 * o + 1]) + Math.abs(t.rgb[4 * p + 2] - t.rgb[4 * o + 2]);
+      if (nb.every((p) => dist(p) > 40)) specks++;
+    }
+    assert.ok(land > 1000, 'a tile on land');
+    assert.ok(specks / land < 0.003, `${specks} specks in ${land}`);
+  });
   ok('rivers: a few, each from land down to the sea, and a tile on one finds its water', () => {
     const json = JSON.parse(fs.readFileSync('design/vesper/viewer/rivers.json', 'utf8'));
     assert.ok(json.rivers.length >= 3 && json.rivers.length <= 8, 'a few rivers');

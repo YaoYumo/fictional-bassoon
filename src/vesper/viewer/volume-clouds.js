@@ -75,8 +75,10 @@ const MARCH_FS = /* glsl */`
     float top = mix(0.28, 1.0, clamp(f * 1.05, 0.0, 1.0));
     float prof = smoothstep(0.0, 0.12, hN) * (1.0 - smoothstep(top * 0.45, top, hN));
     if (prof <= 0.0) return 0.0;
-    // the noise lives in the planet's frame, with the height un-exaggerated so billows stay round
-    vec3 q = d * (1.0 + (r - 1.0) / exag) * noiseScale + vec3(cloudTime * 0.004, 0.0, cloudTime * 0.002);
+    // the noise lives in the planet's frame. The shell is drawn exag times
+    // thicker than it is; the noise's height is squeezed only by sqrt(exag),
+    // so that from the ground the towers are not stretched into tall streaks
+    vec3 q = d * (1.0 + (r - 1.0) / sqrt(exag)) * noiseScale + vec3(cloudTime * 0.004, 0.0, cloudTime * 0.002);
     // two scales of billow: cloud clusters ~200 km, single towers ~50 km
     float n = textureLod(noiseVol, q, 0.0).r * 0.62 + textureLod(noiseVol, q * 0.27 + 0.37, 0.0).r * 0.38;
     float s = clamp((n - (1.0 - cov)) / max(cov, 0.05), 0.0, 1.0) * prof;
@@ -105,6 +107,11 @@ const MARCH_FS = /* glsl */`
     float dt = len / float(n), jit = fract(ign(gl_FragCoord.xy) + frame * 0.61803398);
     // mip level of the swirl map for this distance (texel ~ pi / 1536 rad)
     float lod = log2(max(pxRad * (t0 + 0.3 * len) / (PI / 1536.0), 1.0));
+    // seen from the side (from low down, or at the limb) every texel of the
+    // swirl map would stand up as its own thin tower, a streak top to bottom:
+    // there the columns come from a blurrier mip, and the noise shapes them
+    float graze = 1.0 - abs(dot(normalize(ro + rd * (t0 + 0.3 * len)), rd));
+    lod = max(lod, 2.5 * smoothstep(0.6, 0.95, graze));
     float mu = dot(rd, sunDir), phase = mix(hg(mu, 0.62), hg(mu, -0.25), 0.3);
     float T = 1.0; vec3 L = vec3(0.0);
     for (int i = 0; i < 160; i++) {
