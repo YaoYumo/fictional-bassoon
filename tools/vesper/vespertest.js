@@ -12,6 +12,10 @@ import { vesperBody, vesperPlanet } from './fixture.js';
 import fs from 'node:fs';
 import { unpackSnapshot, terrainField, buildTile, tileIndex, prepareRivers, faceDir as faceDirOf } from '../../src/vesper/viewer/terrain-field.js';
 import { seamlessCloudData } from '../../src/vesper/viewer/planet-view.js';
+import { VESPER_RIVERS, nameRivers } from '../../src/vesper/rivers.js';
+import { Group, PerspectiveCamera } from 'three';
+globalThis.addEventListener ??= () => {};
+const { TerrainTiles } = await import('../../src/vesper/viewer/terrain-tiles.js');
 
 let passed = 0;
 const ok = (name, fn) => { fn(); passed++; console.log('  ok', name); };
@@ -161,6 +165,39 @@ console.log('Viewer terrain (design/vesper/viewer/terrain.*, src/vesper/viewer/t
     field.rivers = null;
     assert.ok(wet > 0, 'some ground under the river');
     assert.ok(t.riv.every(Number.isFinite) && t.flow.every(Number.isFinite));
+  });
+  ok('river names: one to each baked river, tied by the mouth', () => {
+    const json = JSON.parse(fs.readFileSync('design/vesper/viewer/rivers.json', 'utf8'));
+    const named = nameRivers(json.rivers, VESPER.radiusMeters);
+    assert.equal(VESPER_RIVERS.canon, false);
+    assert.equal(new Set(named.map((r) => r.id)).size, named.length, 'no name twice');
+    assert.ok(named.every((r) => !r.zh.startsWith('无名河')), 'every river named');
+    for (const r of named) assert.ok(r.lengthKm > 100 && r.lengthKm < 3000, `${r.zh} ${r.lengthKm} km`);
+    // shuffled, the names stay with the same water
+    const again = nameRivers([...json.rivers].reverse(), VESPER.radiusMeters).reverse();
+    assert.deepEqual(again.map((r) => r.id), named.map((r) => r.id));
+  });
+  ok('near-ground tiles settle: a still camera stops building', () => {
+    const R = VESPER.radiusMeters, spin = new Group(), view = { spin, uniforms: { camPos: { value: new Vector3() } } };
+    const t = new TerrainTiles(view, null), pending = [];
+    t.field = { R, fullMaxFreq: 4e5, height: () => 0 };
+    t.workers = [0, 1].map(() => ({ idle: true, postMessage({ tile }) { pending.push([this, tile]); } }));
+    const f1 = new Float32Array(1), f3 = new Float32Array(3), f4 = new Float32Array(4);
+    const done = (key) => ({ key, lo: 0, hi: 0, rel: f3, dir: f3, h: f1, grad: f3, hc: f1, gradc: f3, rgb: new Uint8Array(4), skirt: f1, riv: f4, flow: f3, centre: [0, 0, 1], ms: 0 });
+    // 300 m over the ground, looking out a little below the horizon
+    const cam = new PerspectiveCamera(36, 16 / 9, 1e-6, 10);
+    cam.position.set(0, 0, 1 + 300 / R); cam.up.set(0, 0, 1); cam.lookAt(0.2, 0, 1 - 0.04); cam.updateMatrixWorld();
+    view.uniforms.camPos.value.copy(cam.position);
+    const built = [];
+    for (let frame = 0; frame < 1500; frame++) {
+      t.update(cam, 3, 1080);
+      for (const [w, tile] of pending.splice(0, 3)) { w.idle = true; t.busy.delete(tile.key); t.add(done(tile.key)); }
+      t.pump();
+      built.push(t.stats.built);
+    }
+    assert.ok(t.stats.built > 100, 'it built the ground');
+    assert.equal(built[1499], built[1199], `still building: ${built[1199]} -> ${built[1499]}`);
+    assert.equal(t.queue.length, 0);
   });
   ok('the swirl map closes on itself east to west', () => {
     const W = 64, H = 4, src = new Uint8Array(W * H * 4);

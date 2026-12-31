@@ -72,6 +72,7 @@ const PLANET_FS = /* glsl */`
   uniform vec3 habMaskA; uniform vec2 habMaskB;
   uniform vec3 tint0, tint1, tint2, tint3, tint4;
   uniform vec3 pick, saltCentre; uniform float pickOn, pickR;
+  uniform float riverMark;
   varying vec3 vDir, vPos;
   #ifdef TILE
   varying vec3 vAlbedo, vNormal, vFlow; varying float vH; varying vec4 vRiv;
@@ -216,6 +217,19 @@ const PLANET_FS = /* glsl */`
       col = mix(col, tint4 * lit, clamp(sqrt(b.g) * 1.2, 0.0, 1.0) * habOn);
       col = mix(col, tint3 * lit, clamp(sqrt(b.r) * 1.2, 0.0, 1.0) * habOn);
       col = mix(col, tint1 * lit, clamp(sqrt(a.g) * 1.2, 0.0, 1.0) * habOn);
+    }
+    // the river markers (main.js): each great river picked out in a glowing
+    // line two or three pixels wide whatever the distance, day or night
+    if (riverMark > 0.0) {
+  #ifdef TILE
+      // the course is only kilometres-true: gone once the river is a few
+      // pixels wide (below some 60 km), where its own water shows instead
+      float rm = step(0.5, vRiv.z) * (1.0 - smoothstep(vRiv.z + 1.2 * fpM, vRiv.z + 2.6 * fpM, abs(vRiv.x)))
+               * (1.0 - smoothstep(2.5, 6.0, vRiv.z / fpM));
+  #else
+      float rm = clamp(textureGrad(riverMap, l.uv, l.dx * 3.0, l.dy * 3.0).a * 5.0, 0.0, 1.0) * smoothstep(200.0, 600.0, fpM);
+  #endif
+      col = mix(col, vec3(0.30, 0.80, 1.0) * (0.6 + 0.4 * day), rm * 0.8 * riverMark);
     }
     if (pickOn > 0.0) {
       float a = acos(clamp(dot(d, pick), -1.0, 1.0)), w = fwidth(a) * 1.5;
@@ -442,7 +456,7 @@ export class PlanetView {
       cloudShift: { value: 0 }, cloudTime: { value: 0 }, cover: { value: 1 }, cloudShadow: { value: 1 }, cloudAlt: { value: 0 }, habOn: { value: 0 },
       habMaskA: { value: new THREE.Vector3(1, 1, 1) }, habMaskB: { value: new THREE.Vector2(1, 1) },
       tint0: { value: tint('copperCoil') }, tint1: { value: tint('windHarp') }, tint2: { value: tint('tidalVane') }, tint3: { value: tint('frostWeave') }, tint4: { value: tint('saltWindow') },
-      pick: { value: new THREE.Vector3(0, 0, 1) }, pickOn: { value: 0 }, pickR: { value: 0.012 },
+      pick: { value: new THREE.Vector3(0, 0, 1) }, pickOn: { value: 0 }, pickR: { value: 0.012 }, riverMark: { value: 0 },
       saltCentre: { value: PlanetView.dirOf(meta.saltBasin?.lonDeg ?? 70.9, meta.saltBasin?.latDeg ?? 16.8) },
       currentMap: { value: currentTexture(currents) }, riverMap: { value: riverTexture(flow.rivers, meta.radius) }, currentScale: { value: flow.currentScale },
       waveK: { value: [] }, waveP: { value: [] }, waveAnchor: { value: new THREE.Vector3(0, 0, 1) }, seaTime: { value: 0 },

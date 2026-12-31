@@ -6,7 +6,7 @@
 import * as THREE from 'three';
 import { faceDir, tileIndex, unpackSnapshot, terrainField, prepareRivers } from './terrain-field.js';
 
-const N = 64, MIN_LEVEL = 3, MAX_LEVEL = 16, KEEP = 700;
+const N = 64, MIN_LEVEL = 3, MAX_LEVEL = 16, KEEP = 1200, FAR = 4000;
 const tmp = new THREE.Vector3(), sphere = new THREE.Sphere(), frustum = new THREE.Frustum(), m4 = new THREE.Matrix4();
 
 export class TerrainTiles {
@@ -105,7 +105,7 @@ export class TerrainTiles {
     const cam = view.uniforms.camPos.value, dc = cam.length(), camDir = tmp.copy(cam).normalize().clone();
     const top = 1 + 12000 * exag / R, horizon = Math.acos(Math.min(1, 1 / dc)) + Math.acos(1 / top);
     const focal = viewHeight / (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2)), now = performance.now();
-    const want = [];
+    const want = [], far = Math.max(FAR / R, 2 * (dc - 1));
     const spacing = (level) => Math.PI / 2 / (1 << level) / N;
     const child = (n, k) => this.node(n.face, n.level + 1, 2 * n.ix + (k & 1), 2 * n.iy + (k >> 1));
     // whether a node can be seen (over the horizon, in the frustum) and how far off it is
@@ -120,9 +120,20 @@ export class TerrainTiles {
       return Math.max(sphere.center.distanceTo(cam) - sphere.radius, dc - rHi, 2e-6);
     };
     const visit = (n, range) => {
-      const have = this.tiles.get(n.key), dist = look(n, have || range);
+      const have = this.tiles.get(n.key);
+      // every tile the walk reaches is in use, drawn or not: a parent is the
+      // way down to its children, and dropping it would drop them too; nor
+      // may a child its own bounds put out of sight go, or the parent, whose
+      // looser bounds keep it in, would only build it again
+      if (have) have.used = now;
+      const dist = look(n, have || range);
       if (dist < 0) return;
-      const need = (l) => spacing(l) / dist * focal > this.pixels;
+      // a few pixels a vertex close by, more further off, where the haze takes
+      // the detail anyway: by the horizon from the ground the tiles would
+      // otherwise number thousands (from up high nothing is that much
+      // further off than the ground below, and all keeps the full detail)
+      const px = this.pixels * Math.max(1, Math.sqrt(dist / far));
+      const need = (l) => spacing(l) / dist * focal > px;
       const prio = n.level + Math.min(0.999, dist / (spacing(n.level) * N) / 40);
       if (n.level < MIN_LEVEL) { if (need(MIN_LEVEL)) for (let k = 0; k < 4; k++) visit(child(n, k)); return; }
       // as coarse as the maps: leave it to the globe
@@ -132,6 +143,8 @@ export class TerrainTiles {
         // go down only once every child that can be seen is ready: no two levels overlap
         const kids = [0, 1, 2, 3].map((k) => child(n, k)), missing = kids.filter((c) => !this.tiles.has(c.key) && look(c, have) >= 0);
         if (!missing.length) { for (const c of kids) visit(c, have); return; }
+        // the children built so far wait for their siblings: keep them
+        for (const c of kids) { const t = this.tiles.get(c.key); if (t) t.used = now; }
         for (const c of missing) want.push({ ...c, prio: prio + 1 });
       }
       this.show(have, now);
@@ -141,14 +154,15 @@ export class TerrainTiles {
     want.sort((a, b) => a.prio - b.prio);
     this.queue = want.filter((w, i) => !this.busy.has(w.key) && (i === 0 || w.key !== want[i - 1].key)).slice(0, 64);
     this.pump();
-    this.evict();
+    this.evict(now);
   }
 
   show(t, now) { t.mesh.visible = true; t.used = now; this.stats.drawn++; }
 
-  evict() {
+  /** Drop the longest unused tiles over KEEP; never one in use this frame. */
+  evict(now) {
     if (this.tiles.size <= KEEP) return;
-    const old = [...this.tiles.entries()].filter(([, t]) => !t.mesh.visible).sort((a, b) => a[1].used - b[1].used);
+    const old = [...this.tiles.entries()].filter(([, t]) => t.used < now).sort((a, b) => a[1].used - b[1].used);
     for (const [key, t] of old.slice(0, this.tiles.size - KEEP)) {
       t.mesh.geometry.dispose(); this.group.remove(t.mesh); this.tiles.delete(key);
     }

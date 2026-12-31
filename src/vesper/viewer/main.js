@@ -10,6 +10,7 @@ import { FloraView } from './flora-view.js';
 import { VolumeClouds } from './volume-clouds.js';
 import { TerrainTiles } from './terrain-tiles.js';
 import { FLORA } from '../flora/index.js';
+import { nameRivers } from '../rivers.js';
 
 const $ = (id) => document.getElementById(id);
 const fmt = (n, d = 0) => n.toLocaleString('zh-CN', { maximumFractionDigits: d, minimumFractionDigits: d });
@@ -81,6 +82,24 @@ for (const m of LANDMARKS) {
   $('labels').appendChild(el); m.el = el;
 }
 
+// the great rivers: a name on the course (halfway from orbit, the nearest
+// stretch from close by), and the source and the mouth once nearer
+const kmFmt = (km) => `${fmt(km)} km`;
+const RIVERS = nameRivers(planet.flow.rivers, meta.radius).map((r) => {
+  const dirs = r.points.map(([lon, lat]) => PlanetView.dirOf(lon, lat));
+  const river = { ...r, dirs, at: dirs[Math.floor(dirs.length / 2)] };
+  river.text = `${r.note ? r.note + '。' : ''}长约 ${kmFmt(Math.round(r.lengthKm / 10) * 10)}，源头 ${lonLat(r.source[0], r.source[1])}，河口 ${lonLat(r.mouth[0], r.mouth[1])}`;
+  const mk = (cls, text, title, dir) => {
+    const el = document.createElement('div'); el.className = `label ${cls}`; el.textContent = text; el.title = title;
+    el.addEventListener('click', () => { const d = dir(); orbit.face(planet.toWorld(d), Math.min(orbit.goal.distance, cls === 'river' ? 1.6 : 1.25)); showReadout(d, { name: r.zh, note: river.text }); });
+    $('labels').appendChild(el); return el;
+  };
+  river.el = mk('river', r.zh, river.text, () => river.at);
+  river.srcEl = mk('end', `${r.zh} 源头`, `${r.zh}的源头`, () => dirs[0]);
+  river.mouthEl = mk('end', `${r.zh} 河口`, `${r.zh}的河口，宽约 ${fmt(Math.round(r.mouthHalfWidthM * 2))} m`, () => dirs[dirs.length - 1]);
+  return river;
+});
+
 // start facing the drowned crater, the sun from the upper left
 planet.update(0);
 orbit.face(planet.toWorld(LANDMARKS[0].dir), 4.3); orbit.yaw = orbit.goal.yaw; orbit.pitch = orbit.goal.pitch;
@@ -107,7 +126,8 @@ function volAmount() {
   return 1 - THREE.MathUtils.smoothstep(planet.camera.position.length(), 2.2, 3.0);
 }
 bind('opt-air', (el) => { planet.air.visible = el.checked; });
-bind('opt-labels', (el) => { $('labels').style.display = el.checked ? '' : 'none'; });
+bind('opt-labels', (el) => { for (const m of LANDMARKS) m.el.hidden = !el.checked; });
+bind('opt-rivers', (el) => { U.riverMark.value = el.checked ? 1 : 0; for (const r of RIVERS) r.el.hidden = r.srcEl.hidden = r.mouthEl.hidden = !el.checked; });
 bind('opt-exag', (el) => { planet.setExag(Number(el.value)); $('v-exag').textContent = `×${el.value}`; });
 bind('opt-cover', (el) => { U.cover.value = Number(el.value); $('v-cover').textContent = `${Math.round(el.value * 100)}%`; });
 bind('opt-relief', (el) => { U.relief.value = Number(el.value); $('v-relief').textContent = el.value; });
@@ -269,6 +289,43 @@ function groundUnder() {
   planet.ground = 1 + h * planet.uniforms.exag.value / meta.radius;
   lastUnder = { dir: under.clone(), alt };
 }
+// Labels sit on the ground as drawn (exaggerated), a little above it, and
+// show only over the horizon: from low down the far side of a hill of the
+// sphere hides them, as it hides the ground
+const groundH = new WeakMap();
+function heightOf(dir) {
+  let h = groundH.get(dir);
+  if (h === undefined) { h = Math.max(0, tiles.heightAt(dir, 400)); if (tiles.field) groundH.set(dir, h); }
+  return h;
+}
+function place(el, dir, lift) {
+  w.copy(dir).multiplyScalar(1 + heightOf(dir) * U.exag.value / meta.radius + lift); planet.spin.localToWorld(w);
+  const cam = planet.camera.position, seen = w.dot(cam) > w.lengthSq();
+  if (seen) w.project(planet.camera);
+  const show = seen && w.z < 1 && Math.abs(w.x) < 1.2 && Math.abs(w.y) < 1.2;
+  el.style.display = show ? '' : 'none';
+  if (show) { el.style.left = `${(w.x + 1) / 2 * innerWidth}px`; el.style.top = `${(1 - w.y) / 2 * innerHeight - 10}px`; }
+}
+function placeLabels() {
+  const alt = U.camPos.value.length() - (planet.ground ?? 1);
+  // from orbit the labels stand ~12 km up, as before; low down a few metres
+  const lift = THREE.MathUtils.clamp(alt * 0.01, 2 / meta.radius, 0.012);
+  if ($('opt-labels').checked) for (const m of LANDMARKS) place(m.el, m.dir, lift);
+  if (!$('opt-rivers').checked) return;
+  camDir.copy(U.camPos.value).normalize();
+  const close = alt < 0.25, ends = alt < 1.2;
+  for (const r of RIVERS) {
+    if (close) {
+      // the stretch nearest under the camera
+      let best = -2, at = r.at;
+      for (const d of r.dirs) { const c = d.dot(camDir); if (c > best) { best = c; at = d; } }
+      r.at = at;
+    } else r.at = r.dirs[Math.floor(r.dirs.length / 2)];
+    place(r.el, r.at, lift);
+    if (ends) { place(r.srcEl, r.dirs[0], lift * 0.5); place(r.mouthEl, r.dirs[r.dirs.length - 1], lift * 0.5); }
+    else r.srcEl.style.display = r.mouthEl.style.display = 'none';
+  }
+}
 let last = performance.now();
 renderer.setAnimationLoop(() => {
   const now = performance.now(), dt = Math.min(0.1, (now - last) / 1000); last = now;
@@ -284,16 +341,7 @@ renderer.setAnimationLoop(() => {
     planet.cloudUniforms.opacity.value = 0.95 * (1 - va);
     planet.render();
     vol.render(planet.camera, va);
-    if ($('opt-labels').checked) {
-      camDir.copy(planet.camera.position).normalize();
-      for (const m of LANDMARKS) {
-        w.copy(m.dir); planet.spin.localToWorld(w);
-        const facing = w.clone().normalize().dot(camDir) > 0.18;
-        w.multiplyScalar(1.012).project(planet.camera);
-        m.el.style.display = facing ? '' : 'none';
-        if (facing) { m.el.style.left = `${(w.x + 1) / 2 * innerWidth}px`; m.el.style.top = `${(1 - w.y) / 2 * innerHeight - 10}px`; }
-      }
-    }
+    placeLabels();
   } else {
     plantOrbit.update(dt);
     renderer.shadowMap.enabled = true;

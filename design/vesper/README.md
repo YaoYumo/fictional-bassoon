@@ -148,6 +148,19 @@ loading screen says why.
     From orbit a river is a line at least a pixel wide, fainter when narrower. On coarse tiles it is a band
     about the course. Once tiles are finer than the river is wide, it is the landform's own water
     (its signed distance to the bank), with ripples carried downstream at the river's speed.
+  - River markers (the 河流标记 checkbox): each river has a name label, which sits halfway along
+    the river from orbit and on the nearest stretch below ~265 km. Within ~1,270 km there are also
+    labels for its source and its mouth. Clicking one shows its length and both ends. The course
+    glows cyan, two or three pixels wide, by day and night; it fades out below ~60 km, where the
+    river's own water shows. The names are not in the Atlas (`src/vesper/rivers.js`, `canon: false`)
+    and can be changed. They are tied to the rivers by their mouths, so a re-bake keeps them.
+    Labels sit on the drawn ground and hide behind the horizon.
+- **Near-ground tiles:** the walk down the tile tree marks every tile it passes as in use, the
+  parents of drawn tiles included. Only tiles unused for a frame are evicted, over a soft cap of
+  1,200. Before this, a full cache dropped parents and rebuilt them every frame, so the ground kept
+  refreshing. Further than ~4 km (or twice the camera height), tiles grow coarser with the square
+  root of distance; the haze hides that detail anyway. The test `near-ground tiles settle` holds
+  a still camera to zero new builds.
 - **Discharge** (`world.js` `atmosphere.discharge`): this is not in the Atlas. It was added on request
   and stays regional. The thin air breaks down at a lower voltage, and wind-blown salt and dust charge
   by friction, while the humid fog coasts bleed the charge away. The viewer shows two of its three places:
