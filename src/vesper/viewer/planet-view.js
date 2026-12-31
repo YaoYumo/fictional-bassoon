@@ -56,7 +56,7 @@ const TILE_VS = /* glsl */`
   // the fine detail's own coordinates: metres from an origin near the camera
   // (single precision about the planet's centre holds only some 10 cm)
   uniform mat3 viewToPlanet; uniform vec3 camOffM;
-  varying vec3 vDir, vPos, vAlbedo, vNormal, vFlow, vDetail; varying float vH; varying vec4 vRiv;
+  varying vec3 vDir, vPos, vAlbedo, vNormal, vFlow, vDetail, vSeabed; varying float vH, vDc; varying vec4 vRiv;
   ${ZONAL_GLSL}
   ${WAVE_VS_GLSL}
   vec3 linear(vec3 c) { return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(0.04045, c)); }
@@ -67,14 +67,69 @@ const TILE_VS = /* glsl */`
     // the sea: its waves, near enough to have vertices for them
     if (th < 0.0 && tskirt == 0.0) {
       float dist = length((modelViewMatrix * vec4(position, 1.0)).xyz) * radiusM;
-      float amp = 0.45 + 0.75 * abs(zonal(asin(clamp(tdir.y, -1.0, 1.0))));
-      if (dist < 3000.0) lift += seaHeightVS(tdir, th, amp, dist * 0.004) / radiusM;
+      float amp = seaWindAmp(asin(clamp(tdir.y, -1.0, 1.0)));
+      if (dist < 3000.0) lift += seaHeightVS(tdir, -th, -thc, -tgradc, amp, dist * 0.004) / radiusM;
     }
+    // the depth and its gradient (m/m) of the coarse relief, for the shore's
+    // waves: on so gentle a shelf the fine relief's bumps would tangle them
+    vSeabed = th < 0.0 ? -tgradc : vec3(0.0); vDc = -thc;
     vDir = tdir; vPos = tdir * (1.0 + lift); vH = th; vAlbedo = linear(trgb.rgb); vRiv = triv; vFlow = tflow;
     vNormal = th < 0.0 ? tdir : normalize(tdir - tgrad - (thc > 0.0 ? tgradc * (exag - 1.0) : vec3(0.0)));
     vec4 mv = modelViewMatrix * vec4(position + tdir * lift, 1.0);
     vDetail = viewToPlanet * mv.xyz * radiusM + camOffM;
     gl_Position = projectionMatrix * mv;
+  }
+`;
+
+// The rivers' water close by, as a field of currents: the tiles give the mean
+// current at each vertex (terrain-field.js: fastest in mid-channel, thrown to
+// the outer bank in a bend, an eddy running back behind its point); on top of
+// it the eddies and boils of a turbulent river, a stir without divergence
+// (the curl of a noise) about half the river's width across and carried down
+// it. Ripples and streaks are carried along the sum, each streak laid out
+// along the current where it is.
+const RIVER_FLOW_GLSL = /* glsl */`
+  vec2 riverStir(vec2 P, vec2 f, float Le, float t) {
+    float cyc = 24.0, p0 = fract(t / cyc), p1 = fract(t / cyc + 0.5), w0 = 1.0 - abs(2.0 * p0 - 1.0);
+    vec2 q0 = (P - f * cyc * (p0 - 0.5)) / Le, q1 = (P - f * cyc * (p1 - 0.5)) / Le + 19.3;
+    const float e = 0.2;
+    float a = gNoise(q0), ax = gNoise(q0 + vec2(e, 0.0)), ay = gNoise(q0 + vec2(0.0, e));
+    float b = gNoise(q1), bx = gNoise(q1 + vec2(e, 0.0)), by = gNoise(q1 + vec2(0.0, e));
+    vec2 c0 = vec2(ay - a, a - ax) / e, c1 = vec2(by - b, b - bx) / e;
+    return mix(c1, c0, w0) / sqrt(w0 * w0 + (1.0 - w0) * (1.0 - w0));
+  }
+  // streaks of foam and bubbles drawn out down the current F, carried at its
+  // pace: in overlapping cells of their own, each laid out along the current
+  // about its own middle, so that where the current turns they turn with it
+  // instead of smearing (directional flow, blended four cells to a point)
+  float riverStreaks(vec2 P, vec2 F, float t, float fq) {
+    float sp = length(F); vec2 fd = F / max(sp, 1e-4), cr = vec2(-fd.y, fd.x);
+    float cyc = 8.0, p0 = fract(t / cyc), p1 = fract(t / cyc + 0.5), w0 = 1.0 - abs(2.0 * p0 - 1.0);
+    const float C = 20.0; vec2 g = P / C - 0.5, b = floor(g), fr = g - b;
+    float sum = 0.0, ww = 0.0;
+    for (int j = 0; j < 2; j++) for (int i = 0; i < 2; i++) {
+      vec2 cell = b + vec2(float(i), float(j)), Q = P - (cell + 0.5) * C, o = gHash22(cell) * 50.0;
+      float w = (i == 0 ? 1.0 - fr.x : fr.x) * (j == 0 ? 1.0 - fr.y : fr.y);
+      float al = dot(Q, fd), ac = dot(Q, cr);
+      float a0 = al - sp * cyc * (p0 - 0.5), a1 = al - sp * cyc * (p1 - 0.5) + 37.0;
+      float s0 = gNoise(vec2(a0 / 14.0, ac / 1.6) + o) * 0.65 + (gNoise(vec2(a0 / 4.0, ac / 0.5) + o + 7.0) - 0.5) * 0.35 * fq;
+      float s1 = gNoise(vec2(a1 / 14.0, ac / 1.6) + o) * 0.65 + (gNoise(vec2(a1 / 4.0, ac / 0.5) + o + 7.0) - 0.5) * 0.35 * fq;
+      sum += w * (mix(s1, s0, w0) - 0.325); ww += w * w;
+    }
+    return sum / sqrt(max(ww, 1e-4)) + 0.5;
+  }
+  // to see the field itself (水流矢量): an arrow to a cell some 26 pixels
+  // across, as long as the current is fast and coloured by it (blue slow,
+  // green, red fast: ref m/s and more)
+  vec4 flowArrow(vec2 P, vec2 F, float fpM, float ref) {
+    float sp = length(F); if (sp < 1e-3) return vec4(0.0);
+    float C = exp2(ceil(log2(fpM * 26.0))), px = fpM / C;
+    vec2 q = P / C - floor(P / C) - 0.5, fd = F / sp, cr = vec2(-fd.y, fd.x);
+    float a = dot(q, fd), b = dot(q, cr), x = clamp(sp / ref, 0.0, 1.0), L = 0.1 + 0.32 * min(sp / ref, 1.2);
+    float shaft = (1.0 - smoothstep(0.018, 0.018 + px, abs(b))) * step(-L, a) * step(a, L - 0.12);
+    float head = step(L - 0.2, a) * step(a, L) * (1.0 - smoothstep(0.0, px, abs(b) - (L - a) * 0.5));
+    vec3 c = x < 0.5 ? mix(vec3(0.1, 0.35, 1.0), vec3(0.1, 1.0, 0.55), x * 2.0) : mix(vec3(0.1, 1.0, 0.55), vec3(1.0, 0.25, 0.08), x * 2.0 - 1.0);
+    return vec4(c, max(shaft, head));
   }
 `;
 
@@ -88,7 +143,9 @@ const PLANET_FS = /* glsl */`
   ${WATER_GLSL}
   #ifdef TILE
   uniform vec3 detE, detN, detToWave;
+  uniform float flowShow;
   ${GROUND_GLSL}
+  ${RIVER_FLOW_GLSL}
   #endif
   uniform vec3 habMaskA; uniform vec2 habMaskB;
   uniform vec3 tint0, tint1, tint2, tint3, tint4;
@@ -96,7 +153,7 @@ const PLANET_FS = /* glsl */`
   uniform float riverMark, inAir;
   varying vec3 vDir, vPos;
   #ifdef TILE
-  varying vec3 vAlbedo, vNormal, vFlow, vDetail; varying float vH; varying vec4 vRiv;
+  varying vec3 vAlbedo, vNormal, vFlow, vDetail, vSeabed; varying float vH, vDc; varying vec4 vRiv;
   #endif
   const vec3 SKY = vec3(0.30, 0.56, 1.0), SUN = vec3(1.0, 0.96, 0.9);
   float heightOf(vec3 d) {
@@ -203,6 +260,7 @@ const PLANET_FS = /* glsl */`
     // water: the sea's waves and currents, the rivers' ripples, both with the
     // sun's glint as rough as what the pixel cannot hold (ice has none)
     float wet = h < 0.0 ? 1.0 - smoothstep(0.2, 0.4, dot(albedo, vec3(0.3, 0.5, 0.2))) : riv;
+    vec2 flowF = vec2(0.0); float flowRef = 1.0;      // the current here (m/s, east and north of the tile's frame)
     if (wet > 0.002) {
       vec3 wn = d, base; float sig2, foam = 0.0;
       // the place in metres from the waves' anchor: on the tiles from their
@@ -214,21 +272,40 @@ const PLANET_FS = /* glsl */`
   #endif
       if (h < 0.0) {
         vec3 cur = currentAt(l, d); float cs = length(cur);
+  #ifdef TILE
+        // off a river's mouth its outflow spreads into the sea (terrain-field.js)
+        cur += vFlow; float plume = smoothstep(0.03, 0.4, length(vFlow));
+  #endif
         // from orbit: patches of rough and smooth water drawn out along the
-        // current (sped up 400x, ~30 km across), the strongest where it runs fast
-        // (sped up 5000x over a 24 s cycle, ~40 km across, so a cycle draws a
-        // patch out along the current about its own length)
+        // current (sped up 5000x over a 24 s cycle, ~40 km across, so a cycle
+        // draws a patch out along the current about its own length)
         float stir = carried(d * (radiusM / 40000.0), cur * (5000.0 * 24.0 / 40000.0), 24.0, fpM / 40000.0);
-        float amp = 0.45 + 0.75 * abs(zonal(lat)), eta;
-        vec3 g = seaSlope(d, wp, fpM, amp, sig2, eta);
+        float amp = seaWindAmp(lat), eta, deepK = 1.0;
+        vec3 wind = windDir(d, lat), sg = vec3(0.0);
+        float sEta = 0.0, sBrk = 0.0, sPh = 0.0;
+  #ifdef TILE
+        // at the shore: the swell turned square to the depth's contours,
+        // shortening and steepening until it breaks
+        float depth = -h;
+        sg = shoreWave(wp, vDc, vSeabed, fpM, sEta, sBrk, sPh);
+        deepK = 1.0 - 0.5 * shoreShare(vDc, length(vSeabed));
+  #endif
+        vec3 g = seaSlope(d, wp, fpM, amp, deepK, sig2, eta) + sg; eta += sEta;
         float rough = smoothstep(-0.28, 0.28, stir);
         sig2 *= mix(0.35, 1.0 + 1.6 * smoothstep(0.1, 0.6, cs), rough);
-        // close by: ripples drifting with the current
-        g += ripples(d, wp, cur + 0.6 * eastAt(d) * sign(zonal(lat)), 5.0, 8.0, fpM);
+        // close by: ripples drifting with the current and the wind
+        g += ripples(d, wp, cur + 0.6 * wind, 5.0, 8.0, fpM);
         wn = normalize(d - g);
+  #ifdef TILE
+        flowF = vec2(dot(cur, detE), dot(cur, detN)); flowRef = 0.6;
+  #endif
         // the seabed seen through the water: dimmer and less green than ground
         // in the open air would be, the shelves muted as on the atlas
         base = mix(vec3(dot(col, vec3(0.3, 0.5, 0.2))), col, 0.8) * vec3(0.62, 0.62, 0.68);
+  #ifdef TILE
+        // the river's silt carried out in its plume
+        base = mix(base, vec3(0.05, 0.042, 0.03) * (sunC * max(mu, 0.0) * 2.1 + skyC * 0.06 * day), plume * 0.45);
+  #endif
         // whitecaps: where the wind is strong, on the highest crests of a wave
         // group, in patches drawn out downwind and drifting, broken up into
         // foam. Only once the waves that carry the energy (tens of metres)
@@ -239,30 +316,44 @@ const PLANET_FS = /* glsl */`
         float far = windy * 0.02;
         float near = 0.0;
         if (seen > 0.0 && windy > 0.0) {
-          float crest = eta / (0.35 * amp * 1.4);
-          vec3 drift = (cur + 1.2 * eastAt(d) * sign(zonal(lat))) * (10.0 / 12.0);
+          float crest = eta / (0.35 * (amp * 1.4 + 0.6));
+          vec3 drift = (cur + 1.2 * wind) * (10.0 / 12.0);
           float patches = carried(wp / 12.0, drift, 10.0, fpM / 12.0);
           float lace = carried(wp / 2.2 + 5.0, drift * (12.0 / 2.2), 10.0, fpM / 2.2);
           near = smoothstep(1.15, 2.1, crest + 0.8 * patches) * smoothstep(0.0, 0.25, patches + 0.1) * smoothstep(-0.1, 0.25, lace) * windy;
         }
         foam = mix(far, near, seen);
   #ifdef TILE
-        // the surf: lines of broken water coming in over the last few metres of
-        // depth, each along the depth's own contours, and the wash at the edge;
-        // only close enough to draw them (from high up the coast kept a band)
-        float depth = -h, surfSeen = 1.0 - smoothstep(1.5, 5.0, fpM);
-        if (depth < 6.0 && surfSeen > 0.0) {
-          float ph = sqrt(depth / 6.0) * 4.0 + seaTime / 11.0, aw = fwidth(ph);
-          float line = smoothstep(0.62, 0.92, 0.5 + 0.5 * sin(6.2831853 * ph));
-          float br = 0.6 + 0.4 * sin(dot(vDetail, detE) * 0.05 + dot(vDetail, detN) * 0.031 + seaTime * 0.2);
-          line = mix(line, 0.08, smoothstep(0.15, 0.45, aw));
-          float wash = 1.0 - smoothstep(0.05, 0.4, depth);
-          foam = max(foam, max(line * br * (1.0 - smoothstep(2.0, 6.0, depth)) * 0.7, wash * 0.85) * smoothstep(0.0, 0.6, amp) * surfSeen);
+        // the surf: where the shore's waves break, a white curl on the face of
+        // each crest and a bore of foam left behind it, broken up along the
+        // crest; in the surf zone the old foam, and the wash at the edge.
+        // Only close enough to draw them (from high up the coast kept a band)
+        float surfSeen = 1.0 - smoothstep(1.5, 5.0, fpM);
+        if (sBrk > 0.0 && surfSeen > 0.0) {
+          float x = fract((sPh - 1.5708) / 6.2831853), aw = fwidth(sPh) / 6.2831853;
+          // x: 0 at the crest, rising seaward behind it (the wave runs toward x < 0)
+          float curl = smoothstep(0.93, 0.995, x) + (1.0 - smoothstep(0.0, 0.05, x));
+          float bore = (1.0 - smoothstep(0.02, 0.35, x)) * 0.65;
+          float brkUp = carried(wp / 9.0, cur * (6.0 / 9.0), 6.0, fpM / 9.0), lace = carried(wp / 2.0 + 3.0, cur * 3.0, 6.0, fpM / 2.0);
+          float line = max(curl, bore) * smoothstep(-0.25, 0.2, brkUp + 0.3 * sBrk) * smoothstep(-0.2, 0.15, lace);
+          line = mix(line, 0.22, smoothstep(0.12, 0.35, aw));
+          float old = smoothstep(0.0, 0.3, lace + 0.15) * 0.25;
+          foam = max(foam, max(line, old) * sBrk * surfSeen);
         }
+        float wash = 1.0 - smoothstep(0.05, 0.4, depth);
+        foam = max(foam, wash * 0.85 * surfSeen * smoothstep(0.0, 0.6, amp));
   #endif
       } else {
         // a river: ripples carried down it at its own pace, rougher where it runs fast
         float sp = length(rflow);
+  #ifdef TILE
+        // the mean current and the eddies on it, as big as about half the river is wide
+        vec2 P = vec2(dot(vDetail, detE), dot(vDetail, detN)), f2 = vec2(dot(rflow, detE), dot(rflow, detN));
+        float Le = clamp(0.3 * vRiv.z, 6.0, 45.0);
+        vec2 stir = riverStir(P, f2, Le, seaTime) * (0.5 * length(f2) + 0.1) * (1.0 - smoothstep(0.3 * Le, Le, fpM));
+        flowF = f2 + stir;
+        rflow = detE * flowF.x + detN * flowF.y; sp = length(rflow);
+  #endif
         sig2 = 0.0015 + 0.004 * sp;
         wn = normalize(d - ripples(d, wp, rflow, 3.0, 6.0, fpM) * (0.5 + 0.3 * sp));
         vec3 silt = vec3(0.020, 0.034, 0.036);
@@ -272,17 +363,12 @@ const PLANET_FS = /* glsl */`
         // drawn out down the current and carried at its pace, white water
         // where it runs fast, and a lace of foam along the banks
         if (vRiv.z > 0.5 && fpM < 6.0) {
-          float across = clamp(abs(vRiv.x) / max(vRiv.z, 1.0), 0.0, 1.0);
+          // how far across: from the landform's own edge where it knows it, else from the course
+          float across = vRiv.y < 1000.0 ? clamp(1.0 + vRiv.y / max(vRiv.z, 1.0), 0.0, 1.0) : clamp(abs(vRiv.x) / max(vRiv.z, 1.0), 0.0, 1.0);
           silt = mix(silt, vec3(0.055, 0.050, 0.038), smoothstep(0.55, 1.0, across) * 0.8);
-          vec2 P = vec2(dot(vDetail, detE), dot(vDetail, detN)), f2 = vec2(dot(rflow, detE), dot(rflow, detN));
-          vec2 fd = f2 / max(length(f2), 1e-4), cr = vec2(-fd.y, fd.x);
-          float t = seaTime, cyc = 8.0, p0 = fract(t / cyc), p1 = fract(t / cyc + 0.5), w0 = 1.0 - abs(2.0 * p0 - 1.0);
-          float a0 = dot(P, fd) - sp * cyc * (p0 - 0.5), a1 = dot(P, fd) - sp * cyc * (p1 - 0.5) + 37.0, c0 = dot(P, cr);
           // two scales of streak, each gone before a pixel is a third of its width
           float fs = gFade(fpM, 1.6), fq = gFade(fpM, 0.5);
-          float s0 = gNoise(vec2(a0 / 14.0, c0 / 1.6)) * 0.65 + (gNoise(vec2(a0 / 4.0, c0 / 0.5) + 7.0) - 0.5) * 0.35 * fq + 0.175;
-          float s1 = gNoise(vec2(a1 / 14.0, c0 / 1.6)) * 0.65 + (gNoise(vec2(a1 / 4.0, c0 / 0.5) + 7.0) - 0.5) * 0.35 * fq + 0.175;
-          float streak = mix(s1, s0, w0);
+          float streak = riverStreaks(P, flowF, seaTime, fq);
           float fast = smoothstep(0.9, 2.2, sp);
           foam = smoothstep(0.6 - 0.2 * fast, 0.85, streak) * (0.18 + 0.82 * fast) * fs;
           foam = max(foam, smoothstep(0.75, 1.0, across) * smoothstep(0.35, 0.7, streak) * 0.6 * fs);
@@ -306,6 +392,12 @@ const PLANET_FS = /* glsl */`
       vec3 foamCol = vec3(0.82, 0.85, 0.86) * (sunC * max(dot(wn, sunDir), 0.0) * smoothstep(-0.05, 0.12, mu) * 2.1 + skyC * 0.1 * day + vec3(0.004));
       wcol = mix(wcol, foamCol, clamp(foam, 0.0, 1.0));
       col = mix(col, wcol, clamp(wet, 0.0, 1.0));
+  #ifdef TILE
+      if (flowShow > 0.0) {
+        vec4 ar = flowArrow(vec2(dot(vDetail, detE), dot(vDetail, detN)), flowF, fpM, flowRef);
+        col = mix(col, ar.rgb * (0.25 + 0.5 * day), ar.a * clamp(wet * 2.0, 0.0, 1.0));
+      }
+  #endif
     }
     if (cloudShadow > 0.0) {
       // low sea fog: flat sheets on sheltered water and windward coasts, under the clouds
@@ -614,7 +706,7 @@ export class PlanetView {
       cloudShift: { value: 0 }, cloudTime: { value: 0 }, cover: { value: 1 }, cloudShadow: { value: 1 }, cloudAlt: { value: 0 }, habOn: { value: 0 },
       habMaskA: { value: new THREE.Vector3(1, 1, 1) }, habMaskB: { value: new THREE.Vector2(1, 1) },
       tint0: { value: tint('copperCoil') }, tint1: { value: tint('windHarp') }, tint2: { value: tint('tidalVane') }, tint3: { value: tint('frostWeave') }, tint4: { value: tint('saltWindow') },
-      pick: { value: new THREE.Vector3(0, 0, 1) }, pickOn: { value: 0 }, pickR: { value: 0.012 }, riverMark: { value: 0 }, inAir: { value: 0 },
+      pick: { value: new THREE.Vector3(0, 0, 1) }, pickOn: { value: 0 }, pickR: { value: 0.012 }, riverMark: { value: 0 }, inAir: { value: 0 }, flowShow: { value: 0 },
       saltCentre: { value: PlanetView.dirOf(meta.saltBasin?.lonDeg ?? 70.9, meta.saltBasin?.latDeg ?? 16.8) },
       currentMap: { value: currentTexture(currents) }, riverMap: { value: riverTexture(flow.rivers, meta.radius) }, currentScale: { value: flow.currentScale },
       waveK: { value: [] }, waveP: { value: [] }, waveAnchor: { value: new THREE.Vector3(0, 0, 1) }, seaTime: { value: 0 },

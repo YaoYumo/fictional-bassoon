@@ -105,13 +105,13 @@ export function buildTile(field, { face, level, ix, iy, N = 32 }) {
   const spacing = (Math.PI / 2) / (1 << level) / N, freq = Math.min(field.fullMaxFreq, 2.86 / spacing);
   const D = new Float64Array(ring * ring * 3), H = new Float64Array(ring * ring), HC = new Float64Array(ring * ring), d = { x: 0, y: 0, z: 0 };
   const G = field._ground && freq < field.fullMaxFreq ? new Array(ring * ring) : null, own = field._ground;
-  const RV = new Float32Array(ring * ring).fill(1e5), FX = new Float32Array(ring * ring), FY = new Float32Array(ring * ring), FZ = new Float32Array(ring * ring);
+  const RV = new Float32Array(ring * ring).fill(1e5), FX = new Float32Array(ring * ring), FY = new Float32Array(ring * ring), FZ = new Float32Array(ring * ring), HW = new Float32Array(ring * ring);
   for (let j = 0; j < ring; j++) for (let i = 0; i < ring; i++) {
     faceDir(face, a0 + (i - 1) / N * size, b0 + (j - 1) / N * size, d);
     const k = j * ring + i; D[3 * k] = d.x; D[3 * k + 1] = d.y; D[3 * k + 2] = d.z;
     H[k] = field.height(d, freq);
     // the river under it, if the ground was sampled here (the great rivers' own water, below)
-    if (field.rivers) { const g = field._ground; RV[k] = g.x === d.x && g.y === d.y && g.z === d.z ? g.river ?? 1e5 : 1e5; if (RV[k] < 0) { FX[k] = g.fx || 0; FY[k] = g.fy || 0; FZ[k] = g.fz || 0; } }
+    if (field.rivers) { const g = field._ground; RV[k] = g.x === d.x && g.y === d.y && g.z === d.z ? g.river ?? 1e5 : 1e5; if (RV[k] < 0) { FX[k] = g.fx || 0; FY[k] = g.fy || 0; FZ[k] = g.fz || 0; HW[k] = g.half || 0; } }
     // keep what the ground was like there: the colour asks again
     if (G && i && j && i < ring - 1 && j < ring - 1) G[k] = { ...field._ground };
   }
@@ -139,6 +139,7 @@ export function buildTile(field, { face, level, ix, iy, N = 32 }) {
   const hc = new Float32Array(nv), gradc = new Float32Array(nv * 3), c = [0, 0, 0];
   const riv = new Float32Array(nv * 4), flow = new Float32Array(nv * 3);
   const near = field.rivers ? riversNear(field.rivers, C, (Math.PI / 2) / (1 << level) * 0.75 + 30e3 / R) : null;
+  const bend = near ? channelField(D, RV, FX, FY, FZ, HW, ring, R, spacing * R) : null;
   // the tangent gradient of heights A (m/m) at ring index k, from the neighbours' positions
   const slopeOf = (A, k, out, o3) => {
     const P = (q, t) => D[3 * q + t] * (R + A[q]), e = k + 1, w = k - 1, nn = k + ring, s = k - ring;
@@ -164,7 +165,7 @@ export function buildTile(field, { face, level, ix, iy, N = 32 }) {
     field.colourAt(d, H[k], 1 - cu, freq, c);
     if (G) { field.groundFreq = 0; field._ground = own; }
     rgb[4 * o] = srgb(c[0]); rgb[4 * o + 1] = srgb(c[1]); rgb[4 * o + 2] = srgb(c[2]); rgb[4 * o + 3] = 255;
-    riverAt(near, ux, uy, uz, R, RV[k], FX[k], FY[k], FZ[k], spacing * R, riv, flow, o);
+    riverAt(near, ux, uy, uz, R, RV[k], FX[k], FY[k], FZ[k], spacing * R, riv, flow, o, H[k], bend, k);
     lo = Math.min(lo, H[k]); hi = Math.max(hi, H[k]);
   }
   // a tile coarser than the ground's finest colour (gravel, pits, the beds of
@@ -192,16 +193,42 @@ export function buildTile(field, { face, level, ix, iy, N = 32 }) {
 // ---- the great rivers (tools/vesper/bake-flow.js: rivers.json)
 // Their courses as straight pieces between the drainage map's nodes, the
 // way the terrain lays its reaches: [A (3), B (3), half width at A and B (m),
-// speed at A and B (m/s)] each.
-export function prepareRivers(json) {
+// speed at A and B (m/s), the course's way at A and B (3 + 3: the mean of the
+// pieces either side, so that it turns smoothly through a node), 1 if B is
+// the mouth] each. With the field, also where each meets the sea (`.mouths`:
+// the point on its course where the ground first lies below the sea, walking
+// up from its last node, which may lie out at sea; its way there, half width
+// and speed).
+export function prepareRivers(json, field = null) {
   const seg = [], dirOf = (lon, lat) => { const a = lon * Math.PI / 180, b = lat * Math.PI / 180; return [Math.cos(b) * Math.sin(a), Math.sin(b), Math.cos(b) * Math.cos(a)]; };
-  for (const r of json.rivers) for (let k = 0; k + 1 < r.points.length; k++) {
-    const p = r.points[k], q = r.points[k + 1];
-    seg.push(...dirOf(p[0], p[1]), ...dirOf(q[0], q[1]), p[2], q[2], p[3], q[3]);
+  const unit = (v) => { const l = Math.hypot(v[0], v[1], v[2]) || 1; return [v[0] / l, v[1] / l, v[2] / l]; }, mouths = [];
+  for (const r of json.rivers) {
+    const P = r.points.map((p) => dirOf(p[0], p[1])), n = P.length;
+    const piece = (k) => unit([P[k + 1][0] - P[k][0], P[k + 1][1] - P[k][1], P[k + 1][2] - P[k][2]]);
+    const way = P.map((_, k) => { const a = piece(Math.max(0, k - 1)), b = piece(Math.min(n - 2, k)); return unit([a[0] + b[0], a[1] + b[1], a[2] + b[2]]); });
+    for (let k = 0; k + 1 < n; k++) {
+      const p = r.points[k], q = r.points[k + 1];
+      seg.push(...P[k], ...P[k + 1], p[2], q[2], p[3], q[3], ...way[k], ...way[k + 1], k + 2 === n ? 1 : 0);
+    }
+    if (field) {
+      // up the course from its end in steps of ~100 m until on land
+      const R = field.R, q = {}, last = r.points[n - 1];
+      let at = null;
+      for (let k = n - 1; k > 0 && !at; k--) {
+        const A = P[k], B = P[k - 1], len = Math.hypot(B[0] - A[0], B[1] - A[1], B[2] - A[2]) * R, steps = Math.max(1, Math.ceil(len / 100));
+        for (let s2 = 0; s2 <= steps; s2++) {
+          const t = s2 / steps; q.x = A[0] + (B[0] - A[0]) * t; q.y = A[1] + (B[1] - A[1]) * t; q.z = A[2] + (B[2] - A[2]) * t;
+          const l = Math.hypot(q.x, q.y, q.z); q.x /= l; q.y /= l; q.z /= l;
+          if (field.height(q, 2000) >= 0) { at = { p: [q.x, q.y, q.z], way: piece(k - 1).map((v) => v) }; break; }
+        }
+      }
+      if (at) mouths.push({ ...at, half: last[2], speed: last[3] });
+    }
   }
-  return Float64Array.from(seg);
+  const out = Float64Array.from(seg); out.mouths = mouths;
+  return out;
 }
-const SEG = 10;
+const SEG = 17;
 const NB = [-1, 1, 0, 0, -1, 1, -1, 1], NBj = [0, 0, -1, 1, -1, -1, 1, 1], VAL = new Float32Array(8);
 function despeckle(rgb, h, n1) {
   const src = rgb.slice(0, n1 * n1 * 4), med = [0, 0, 0];
@@ -226,17 +253,91 @@ function riversNear(S, C, angle) {
   for (let s = 0; s < S.length; s += SEG) {
     if (S[s] * C.x + S[s + 1] * C.y + S[s + 2] * C.z > c || S[s + 3] * C.x + S[s + 4] * C.y + S[s + 5] * C.z > c) out.push(s);
   }
-  return out.length ? { S, list: out } : null;
+  const m = (S.mouths || []).filter((q) => q.p[0] * C.x + q.p[1] * C.y + q.p[2] * C.z > c);
+  return out.length || m.length ? { S, list: out, mouths: m } : null;
 }
+// The river's own water as a field of currents, on the ring (where the tile
+// is fine enough to have vertices in it): which way and how fast it runs at
+// each vertex, as a real river does —
+//   - the way the landform's channel runs there, smoothed over a few vertices
+//     (its reaches are straight pieces), so that it turns through the bends;
+//   - fastest in mid-channel, slower toward the banks (a turbulent profile:
+//     the speed as the depth's 0.3rd power);
+//   - in a bend the fastest water (the thalweg) thrown to the outer bank, the
+//     inner bank slack, and behind the point of a tight bend an eddy that
+//     runs back upstream.
+// Out: per ring vertex [way (3, unit), speed's share (of the reach's mean)].
+function channelField(D, RV, FX, FY, FZ, HW, ring, R, spacingM) {
+  const n = ring * ring; let widest = 0;
+  for (let k = 0; k < n; k++) if (RV[k] < 0) widest = Math.max(widest, HW[k]);
+  if (widest < 2 * spacingM) return null;
+  let T = new Float32Array(n * 3), T2 = new Float32Array(n * 3);
+  const wet = (k) => RV[k] < 0 && (FX[k] || FY[k] || FZ[k]);
+  for (let k = 0; k < n; k++) if (wet(k)) {
+    let x = FX[k], y = FY[k], z = FZ[k]; const u = D[3 * k] * x + D[3 * k + 1] * y + D[3 * k + 2] * z;
+    x -= u * D[3 * k]; y -= u * D[3 * k + 1]; z -= u * D[3 * k + 2]; const l = Math.hypot(x, y, z) || 1;
+    T[3 * k] = x / l; T[3 * k + 1] = y / l; T[3 * k + 2] = z / l;
+  }
+  // smooth the way over the wet vertices about (as far as about the river is wide)
+  const passes = Math.max(1, Math.min(6, Math.round(0.7 * widest / spacingM)));
+  for (let p = 0; p < passes; p++) {
+    T2.set(T);
+    for (let j = 1; j < ring - 1; j++) for (let i = 1; i < ring - 1; i++) {
+      const k = j * ring + i; if (!wet(k)) continue;
+      let x = 2 * T[3 * k], y = 2 * T[3 * k + 1], z = 2 * T[3 * k + 2];
+      for (let q = 0; q < 8; q++) { const m = k + NB[q] + NBj[q] * ring; if (!wet(m)) continue; x += T[3 * m]; y += T[3 * m + 1]; z += T[3 * m + 2]; }
+      const l = Math.hypot(x, y, z) || 1; T2[3 * k] = x / l; T2[3 * k + 1] = y / l; T2[3 * k + 2] = z / l;
+    }
+    [T, T2] = [T2, T];
+  }
+  const out = new Float32Array(n * 4), K = new Float32Array(n), Lt = new Float32Array(n);
+  // the curvature (1/m, + turning left) and which side of mid-channel (+1 the left bank)
+  const solve = (ex, nx, k, out2) => {
+    // the components a, b of the tangent vector v = a Ei + b Ej
+    const ee = ex[0] * ex[0] + ex[1] * ex[1] + ex[2] * ex[2], en = ex[0] * nx[0] + ex[1] * nx[1] + ex[2] * nx[2], nn = nx[0] * nx[0] + nx[1] * nx[1] + nx[2] * nx[2], det = ee * nn - en * en || 1e-12;
+    return (vx, vy, vz) => { const pe = vx * ex[0] + vy * ex[1] + vz * ex[2], pn = vx * nx[0] + vy * nx[1] + vz * nx[2]; out2[0] = (pe * nn - pn * en) / det; out2[1] = (pn * ee - pe * en) / det; return out2; };
+  };
+  const ab = [0, 0];
+  for (let j = 1; j < ring - 1; j++) for (let i = 1; i < ring - 1; i++) {
+    const k = j * ring + i; if (!wet(k)) continue;
+    const Ei = [0, 1, 2].map((t) => (D[3 * (k + 1) + t] - D[3 * (k - 1) + t]) * R / 2), Ej = [0, 1, 2].map((t) => (D[3 * (k + ring) + t] - D[3 * (k - ring) + t]) * R / 2);
+    const tx = T[3 * k], ty = T[3 * k + 1], tz = T[3 * k + 2], ux = D[3 * k], uy = D[3 * k + 1], uz = D[3 * k + 2];
+    const lx = uy * tz - uz * ty, ly = uz * tx - ux * tz, lz = ux * ty - uy * tx;     // the left (up x along)
+    const comp = solve(Ei, Ej, k, ab);
+    const dT = (a, b, t) => (wet(a) && wet(b) ? (T[3 * a + t] - T[3 * b + t]) / 2 : 0);
+    const [a1, b1] = comp(tx, ty, tz);
+    let kap = 0; for (let t = 0; t < 3; t++) kap += (a1 * dT(k + 1, k - 1, t) + b1 * dT(k + ring, k - ring, t)) * [lx, ly, lz][t];
+    const [a2, b2] = comp(lx, ly, lz);
+    const dR = (a, b) => (RV[a] < 1e4 && RV[b] < 1e4 ? (RV[a] - RV[b]) / 2 : 0);
+    K[k] = kap; Lt[k] = Math.sign(a2 * dR(k + 1, k - 1) + b2 * dR(k + ring, k - ring));
+  }
+  for (let k = 0; k < n; k++) {
+    if (!wet(k)) continue;
+    // the curvature as a share of the river's width, smoothed with its wet neighbours'
+    let kap = 2 * K[k], c = 2; const i = k % ring, j = (k - i) / ring;
+    if (i && j && i < ring - 1 && j < ring - 1) for (let q = 0; q < 8; q++) { const m = k + NB[q] + NBj[q] * ring; if (wet(m)) { kap += K[m]; c++; } }
+    const half = Math.max(HW[k], 1), deep = Math.min(1, Math.max(0, -RV[k] / half)), across = Lt[k] * (1 - deep);
+    const shift = Math.max(-0.8, Math.min(0.8, kap / c * half * 2.5));
+    // + on the outer bank, - on the inner
+    const outer = -shift * across;
+    const eddy = smooth(0.2, 0.6, -outer) * smooth(0.25, 0.6, Math.abs(shift));
+    const share = (0.12 + 1.1 * Math.pow(deep, 0.3)) * (1 + 0.7 * outer) * (1 - 1.7 * eddy);
+    out[4 * k] = T[3 * k]; out[4 * k + 1] = T[3 * k + 1]; out[4 * k + 2] = T[3 * k + 2]; out[4 * k + 3] = share;
+  }
+  return out;
+}
+const smooth = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
 // into riv[4o..]: the signed distance to the nearest course (m, which side by
 // the sign, so that it can be interpolated across it), the distance to the
 // edge of that river's own water (m, below zero in it: the landform's own),
 // its half width and the tile's spacing;
 // into flow[3o..] the way it runs (unit) times its speed
-function riverAt(near, x, y, z, R, river, fx, fy, fz, spacingM, riv, flow, o) {
+function riverAt(near, x, y, z, R, river, fx, fy, fz, spacingM, riv, flow, o, h, bend, k) {
   riv[4 * o] = 5e4; riv[4 * o + 1] = 5000; riv[4 * o + 3] = spacingM;
+  flow[3 * o] = flow[3 * o + 1] = flow[3 * o + 2] = 0;
   if (!near) return;
-  const S = near.S; let best = Infinity, bs = -1, bt = 0;
+  if (h < 0) { outflow(near.mouths, x, y, z, R, flow, o); return; }
+  const S = near.S; let best = Infinity, bs = -1, bt = 0; if (!near.list.length) return;
   for (const s of near.list) {
     const ax = S[s], ay = S[s + 1], az = S[s + 2], bx = S[s + 3] - ax, by = S[s + 4] - ay, bz = S[s + 5] - az;
     const t = Math.max(0, Math.min(1, ((x - ax) * bx + (y - ay) * by + (z - az) * bz) / (bx * bx + by * by + bz * bz)));
@@ -252,12 +353,36 @@ function riverAt(near, x, y, z, R, river, fx, fy, fz, spacingM, riv, flow, o) {
   // this river only: the valleys that join it are cut off a little way out
   const own = dist < half + 2500, wet = own && river < 0;
   riv[4 * o] = side * dist; riv[4 * o + 1] = own ? Math.max(-2000, Math.min(river, 5000)) : 5000; riv[4 * o + 2] = half;
-  // its own current where the ground knows it, else down the course
-  let ex = bx - ax, ey = by - ay, ez = bz - az, f = Math.hypot(fx, fy, fz);
-  if (wet && f > 1e-3) { ex = fx; ey = fy; ez = fz; }
+  if (h < 0) return;
+  // the river's own field where the tile holds its channel; else the way
+  // the landform's water runs, else down the course (turning through the nodes)
+  const tA = bs + 10, tB = bs + 13;
+  let ex = S[tA] + (S[tB] - S[tA]) * bt, ey = S[tA + 1] + (S[tB + 1] - S[tA + 1]) * bt, ez = S[tA + 2] + (S[tB + 2] - S[tA + 2]) * bt, f = Math.hypot(fx, fy, fz), share = 1;
+  if (wet && bend && bend[4 * k + 3]) { ex = bend[4 * k]; ey = bend[4 * k + 1]; ez = bend[4 * k + 2]; share = bend[4 * k + 3]; }
+  else if (wet && f > 1e-3) { ex = fx; ey = fy; ez = fz; }
   const dot = ex * x + ey * y + ez * z; ex -= dot * x; ey -= dot * y; ez -= dot * z;
-  const m = speed / (Math.hypot(ex, ey, ez) || 1);
+  const m = speed * share / (Math.hypot(ex, ey, ez) || 1);
   flow[3 * o] = ex * m; flow[3 * o + 1] = ey * m; flow[3 * o + 2] = ez * m;
+}
+
+// off a river's mouth, in the sea: its outflow, a jet spreading as it slows
+// (a turbulent plane jet: its width growing by an eighth of the way out, its
+// middle slowing as one over the root of it), turning out to either side, and
+// gone some tens of kilometres out
+function outflow(mouths, x, y, z, R, flow, o) {
+  let bestU = 0;
+  for (const m of mouths) {
+    const [mx, my, mz] = m.p, [tx, ty, tz] = m.way, hw = m.half;
+    const px = (x - mx) * R, py = (y - my) * R, pz = (z - mz) * R, out = px * tx + py * ty + pz * tz;
+    if (out < -hw || out > 100 * hw) continue;
+    const lx = y * tz - z * ty, ly = z * tx - x * tz, lz = x * ty - y * tx, side = px * lx + py * ly + pz * lz;
+    const wide = hw + 0.12 * Math.max(out, 0), uc = m.speed * Math.min(1, Math.sqrt(8 * hw / Math.max(out, 1))) * (1 - smooth(40 * hw, 90 * hw, out)) * smooth(-hw, 0, out);
+    const u = uc * Math.exp(-((side / wide) ** 2)); if (u < 0.01 || u <= bestU) continue;
+    bestU = u;
+    let ex = tx + lx * 0.3 * side / wide, ey = ty + ly * 0.3 * side / wide, ez = tz + lz * 0.3 * side / wide;
+    const dt = ex * x + ey * y + ez * z; ex -= dt * x; ey -= dt * y; ez -= dt * z; const k = u / (Math.hypot(ex, ey, ez) || 1);
+    flow[3 * o] = ex * k; flow[3 * o + 1] = ey * k; flow[3 * o + 2] = ez * k;
+  }
 }
 
 /** The index buffer every tile shares (the grid, then the skirt walls). */

@@ -28,7 +28,7 @@ export class TerrainTiles {
       fetch(url + 'terrain.bin').then((r) => { if (!r.ok) throw new Error(`terrain.bin: HTTP ${r.status}`); return r.arrayBuffer(); })]);
     const rivers = await fetch(url + 'rivers.json').then((r) => r.ok ? r.json() : null).catch(() => null);
     this.field = terrainField(unpackSnapshot(json, new Uint8Array(bin)));
-    if (rivers) this.field.rivers = prepareRivers(rivers);
+    if (rivers) this.field.rivers = prepareRivers(rivers, this.field);
     const count = Math.max(1, Math.min(6, (navigator.hardwareConcurrency || 4) - 1));
     this.workers = [];
     await Promise.all(Array.from({ length: count }, () => new Promise((resolve, reject) => {

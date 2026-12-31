@@ -15,6 +15,8 @@ import { seamlessCloudData } from '../../src/vesper/viewer/planet-view.js';
 import { VESPER_RIVERS, nameRivers } from '../../src/vesper/rivers.js';
 import { Group, PerspectiveCamera } from 'three';
 import { sunTransmittance, skyRadiance } from '../../src/vesper/viewer/atmosphere.js';
+import { seaState, WAVES } from '../../src/vesper/viewer/water.js';
+import { zonal } from '../../src/vesper/viewer/clouds.js';
 globalThis.addEventListener ??= () => {};
 const { TerrainTiles } = await import('../../src/vesper/viewer/terrain-tiles.js');
 
@@ -191,6 +193,56 @@ console.log('Viewer terrain (design/vesper/viewer/terrain.*, src/vesper/viewer/t
     field.rivers = null;
     assert.ok(wet > 0, 'some ground under the river');
     assert.ok(t.riv.every(Number.isFinite) && t.flow.every(Number.isFinite));
+  });
+  ok('river flow field: fast mid-channel, slow at the banks, turning with the channel; an outflow off each mouth', () => {
+    const json = JSON.parse(fs.readFileSync('design/vesper/viewer/rivers.json', 'utf8'));
+    field.rivers = prepareRivers(json, field);
+    assert.equal(field.rivers.mouths.length, json.rivers.length, 'a mouth to each river');
+    // the tile ~6 m a vertex in the first southern river's channel (river 1, node 27)
+    const tileAt = (lat, lon, level, N) => {
+      const d = directionOf(lon, lat); let best = { c: -2 };
+      for (let f = 0; f < 6; f++) { const o = {}; faceDirOf(f, 0, 0, o); const c = o.x * d.x + o.y * d.y + o.z * d.z; if (c > best.c) best = { c, f, ix: 0, iy: 0 }; }
+      for (let L = 1; L <= level; L++) {
+        let bb = { c: -2 };
+        for (let dy = 0; dy < 2; dy++) for (let dx = 0; dx < 2; dx++) {
+          const ix = best.ix * 2 + dx, iy = best.iy * 2 + dy, o = {}; faceDirOf(best.f, -1 + (ix + 0.5) * 2 / (1 << L), -1 + (iy + 0.5) * 2 / (1 << L), o);
+          const c = o.x * d.x + o.y * d.y + o.z * d.z; if (c > bb.c) bb = { c, f: best.f, ix, iy };
+        }
+        best = bb;
+      }
+      return buildTile(field, { face: best.f, level, ix: best.ix, iy: best.iy, N });
+    };
+    const P = json.rivers[1].points[27], t = tileAt(P[1], P[0], 10, 64), n = 65 * 65;
+    let mid = 0, nm = 0, bank = 0, nb = 0; const ways = [];
+    for (let k = 0; k < n; k++) {
+      const e = t.riv[4 * k + 1], half = t.riv[4 * k + 2]; if (e >= 0) continue;
+      const sp = Math.hypot(t.flow[3 * k], t.flow[3 * k + 1], t.flow[3 * k + 2]);
+      if (-e > 0.6 * half) { mid += sp; nm++; } else if (-e < 0.15 * half) { bank += sp; nb++; }
+      if (sp > 0.05) ways.push([t.flow[3 * k] / sp, t.flow[3 * k + 1] / sp, t.flow[3 * k + 2] / sp]);
+    }
+    assert.ok(nm > 20 && nb > 20, 'mid-channel and banks on the tile');
+    assert.ok(mid / nm > 1.3 * (bank / nb), `faster in the middle (${(mid / nm).toFixed(2)} against ${(bank / nb).toFixed(2)} m/s)`);
+    let least = 1; for (const w of ways) least = Math.min(least, w[0] * ways[0][0] + w[1] * ways[0][1] + w[2] * ways[0][2]);
+    assert.ok(least < Math.cos(25 * Math.PI / 180), 'not all one way');
+    const m = field.rivers.mouths[1], lon = Math.atan2(m.p[0], m.p[2]) * 180 / Math.PI, lat = Math.asin(m.p[1]) * 180 / Math.PI;
+    const s = tileAt(lat - 0.05, lon, 7, 32); let jet = 0;
+    for (let k = 0; k < 33 * 33; k++) if (s.h[k] < 0 && Math.hypot(s.flow[3 * k], s.flow[3 * k + 1], s.flow[3 * k + 2]) > 0.1) jet++;
+    field.rivers = null;
+    assert.ok(jet > 5, 'its outflow runs out into the sea');
+  });
+  ok('the sea: a wind sea spread about the wind and swells from other quarters, crossing', () => {
+    for (const [lon, lat] of [[-3.45, -25.95], [40, 2], [-31, 41]]) {
+      const a = directionOf(lon, lat), anchor = new Vector3(a.x, a.y, a.z), trains = seaState(anchor, zonal);
+      assert.equal(trains.length, WAVES);
+      const wind = trains.filter((t) => t.wind), swell = trains.filter((t) => !t.wind);
+      assert.ok(wind.length === 18 && swell.length === 6);
+      const angle = (p, q) => Math.acos(Math.max(-1, Math.min(1, p.dir.dot(q.dir)))) * 180 / Math.PI;
+      let spread = 0; for (const p of wind) for (const q of wind) spread = Math.max(spread, angle(p, q));
+      assert.ok(spread > 60, `the wind sea spread over ${spread.toFixed(0)}°`);
+      assert.ok(angle(swell[1], swell[4]) > 45, 'two swells from different quarters');
+      assert.ok(angle(swell[1], wind[1]) > 20 || angle(swell[4], wind[1]) > 20, 'swell across the wind sea');
+      for (const t of trains) { assert.ok(Math.abs(t.dir.dot(anchor)) < 1e-6, 'tangent'); assert.ok(t.amp > 0 && Number.isFinite(t.amp)); }
+    }
   });
   ok('river names: one to each baked river, tied by the mouth', () => {
     const json = JSON.parse(fs.readFileSync('design/vesper/viewer/rivers.json', 'utf8'));

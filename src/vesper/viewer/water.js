@@ -1,12 +1,26 @@
 // The moving water of the Vesper viewer: the sea's waves and currents and the
 // few great rivers (tools/vesper/bake-flow.js bakes both flow fields).
 //
-// Waves: a dozen long-crested trains spread about the local wind, their
-// lengths and heights from a wind-sea spectrum, travelling at the deep-water
-// speed of this gravity (0.17 g: a 60 m wave takes 15 s to pass, half again as
-// slow as on Earth). They are laid out in the tangent plane of an anchor under
-// the camera; when the camera moves far the anchor follows and each train's
-// phase is carried over, so the sea does not jump. Each train is drawn only as
+// Waves, as a real sea is made: not one train but two or three systems at
+// once, crossing one another.
+//   - The wind sea: six bands of length (~80 m down to ~4 m about a 55 m
+//     peak, a Pierson–Moskowitz share of the energy each), three directions
+//     to a band spread about the local wind (narrow at the peak, wide in the
+//     short waves), so that the crests are short and broken rather than
+//     endless parallel lines. The wind has the planet's belts: the trades
+//     blow toward the equator and west, the westerlies poleward and east, the
+//     polar easterlies toward the equator again.
+//   - Swell: long, low, regular waves (140–230 m) come in from storms far off,
+//     across the wind sea: from the storm belt of this hemisphere's westerlies
+//     and, weaker, from the trades.
+//   - In groups: each train's height rises and falls over ten wavelengths.
+//   - At the shore (tiles, which know the seabed's depth and slope): the waves
+//     turn to come in square to the depth's contours, shorten and steepen as
+//     it shoals (Green's law) and break at about 0.78 of the depth.
+// They travel at the deep-water speed of this gravity (0.17 g: a 60 m wave
+// takes 15 s to pass, half again as slow as on Earth), laid out in the tangent
+// plane of an anchor under the camera; when the camera moves far the anchor
+// follows and each train's phase is carried over, so the sea does not jump. Each train is drawn only as
 // fine as the pixel can hold it; what it cannot hold goes into the roughness
 // of the sun's glint (a Beckmann lobe), which is all there is to see of the
 // waves from orbit.
@@ -17,27 +31,37 @@
 // Rivers: from orbit a line in a texture drawn here from the courses (as wide
 // as a pixel at least, fainter when narrower); close by the tiles carry the
 // signed distance to the course and whether the ground is under the river's
-// own water (terrain-field.js), and flowing ripples go down it.
+// own water (terrain-field.js), and its current at each vertex: a field of
+// directions and speeds, fast mid-channel, slow at the banks, turning through
+// the bends, eddying behind them and spreading out off the mouths; the tiles'
+// shader adds turbulent eddies and carries ripples and streaks along it.
 import * as THREE from 'three';
 
 export const GRAVITY = 0.17 * 9.80665;
-const TAU = Math.PI * 2;
-export const WAVES = 12;
+const TAU = Math.PI * 2, SHELF = 0.0012;       // this world's shores shelve gently: ~1 m deeper every km
+export const WAVES = 24;          // 18 of wind sea (6 bands x 3 directions), 6 of swell (2 systems x 3)
 
-// ---------------------------------------------------------------- shader
-export const WATER_GLSL = /* glsl */`
-  #define WAVES ${WAVES}
-  uniform sampler2D currentMap, riverMap;
-  uniform vec4 waveK[WAVES];      // direction (unit, in the anchor's tangent plane) and wavenumber (rad/m)
-  uniform vec2 waveP[WAVES];      // phase now (rad) and height (m)
-  uniform vec3 waveAnchor;        // unit direction under the camera
-  uniform float seaTime, currentScale;
-  vec3 eastAt(vec3 d) { return normalize(vec3(d.z, 0.0, -d.x) + vec3(1e-6, 0.0, 0.0)); }
-  // the current (m/s) as a vector in the tangent plane, from the baked map
-  vec3 currentAt(Look l, vec3 d) {
-    vec2 c = (textureGrad(currentMap, l.uv, l.dx, l.dy).rg * 255.0 - 128.0) / 127.0 * currentScale;
-    vec3 e = eastAt(d), n = cross(d, e);
-    return e * c.x + n * c.y;
+// ---------------------------------------------------------------- the wind
+// The wind's belts, as the cloud deck's zonal() (east +) with a meridional
+// part (north +): the trades blow toward the equator, the westerlies poleward,
+// the polar easterlies toward the equator again.
+const DEG = Math.PI / 180, sm = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
+export function meridional(lat) {
+  const a = Math.abs(lat) / DEG, s = Math.sign(lat);
+  return s * (-0.5 * sm(3, 9, a) * (1 - sm(22, 30, a)) + 0.35 * sm(32, 40, a) * (1 - sm(55, 64, a)) - 0.3 * sm(66, 74, a) * (1 - sm(84, 90, a)));
+}
+/** How rough the wind sea is at a latitude (1 in the windy belts). */
+export const seaWindAmp = (lat, zonal) => 0.45 + 0.75 * Math.abs(zonal(lat));
+const SEA_WIND_GLSL = /* glsl */`
+  float meridional(float lat) {
+    float a = abs(lat) * ${(1 / DEG).toFixed(5)}, s = sign(lat);
+    return s * (-0.5 * smoothstep(3.0, 9.0, a) * (1.0 - smoothstep(22.0, 30.0, a)) + 0.35 * smoothstep(32.0, 40.0, a) * (1.0 - smoothstep(55.0, 64.0, a)) - 0.3 * smoothstep(66.0, 74.0, a) * (1.0 - smoothstep(84.0, 90.0, a)));
+  }
+  float seaWindAmp(float lat) { return 0.45 + 0.75 * abs(zonal(lat)); }
+  // the way the wind blows at d (unit, tangent)
+  vec3 windDir(vec3 d, float lat) {
+    vec3 e = normalize(vec3(d.z, 0.0, -d.x) + vec3(1e-6, 0.0, 0.0)), n = cross(d, e);
+    return normalize(e * zonal(lat) + n * meridional(lat) + e * 1e-3);
   }
   // each train in groups: its height rising and falling over some ten
   // wavelengths along and across it (slow enough to leave the slope alone)
@@ -45,17 +69,71 @@ export const WATER_GLSL = /* glsl */`
     vec3 side = cross(K.xyz, waveAnchor);
     return 1.0 + 0.55 * sin(0.083 * K.w * dot(p, side) + 1.7 * i) * cos(0.061 * K.w * dot(p, K.xyz) + 2.3 * i);
   }
+`;
+// The waves at the shore, for the tiles (which know the seabed's depth and
+// its slope): crests along the depth's contours, coming in square to them;
+// the phase the integral of the shallow-water wavenumber across a shelf of a
+// typical slope (so that a swell shortens as it shoals: ~70 m long over 5 m
+// of water, ~30 m over 1 m; on a shore steeper or flatter than this world's
+// usual 1 in 800 the waves come closer together or farther apart), its height growing by Green's law until it
+// breaks at 0.78 of the depth, and rising and falling along the shore in
+// sets. Over steep ground (cliffs) and flat (a still lagoon) there are none.
+const SHORE_GLSL = /* glsl */`
+  uniform float shoreA0, shoreC, shorePhase;
+  float shoreShare(float depth, float slope) {
+    return (1.0 - smoothstep(3.0, 8.0, depth)) * (1.0 - smoothstep(0.05, 0.15, slope)) * smoothstep(0.0002, 0.0006, slope) * step(0.0, depth);
+  }
+  // the slope it gives the surface; its height, how near breaking, the phase
+  vec3 shoreWave(vec3 p, float depth, vec3 gradDepth, float fpM, out float eta, out float brk, out float ph) {
+    float w = shoreShare(depth, length(gradDepth));
+    eta = 0.0; brk = 0.0; ph = 0.0;
+    if (w <= 0.0) return vec3(0.0);
+    float sq = sqrt(max(depth, 0.03));
+    ph = shoreC * sq + shorePhase;
+    vec3 gph = gradDepth * (0.5 * shoreC / sq);          // the phase's gradient (seaward)
+    float kl = length(gph), fade = 1.0 - smoothstep(0.08, 0.25, fpM * kl / 6.2831853);
+    // sets: higher and lower stretches of the shore, a few hundred metres long
+    float sets = 0.7 + 0.3 * sin(dot(p, vec3(0.0071, 0.0043, -0.0057)) + 0.13 * shorePhase) * cos(dot(p, vec3(-0.0031, 0.0067, 0.0049)));
+    float A0 = shoreA0 * sets * pow(14.0 / max(depth, 0.3), 0.25), cap = 0.39 * max(depth, 0.0);
+    float A = min(A0, cap) * w;
+    brk = smoothstep(0.75, 1.0, A0 / max(cap, 1e-3)) * w;
+    // pitched forward as it nears breaking: the shoreward face the steeper
+    float c2 = 0.18 + 0.3 * brk;
+    eta = A * fade * (sin(ph) + c2 * sin(2.0 * ph - 0.8));
+    return gph * (A * fade * (cos(ph) + 2.0 * c2 * cos(2.0 * ph - 0.8)));
+  }
+`;
+
+// ---------------------------------------------------------------- shader
+export const WATER_GLSL = /* glsl */`
+  #define WAVES ${WAVES}
+  uniform sampler2D currentMap, riverMap;
+  uniform vec4 waveK[WAVES];      // direction (unit, in the anchor's tangent plane) and wavenumber (rad/m)
+  uniform vec3 waveP[WAVES];      // phase now (rad), height (m), 1 for the wind sea (0 for swell)
+  uniform vec3 waveAnchor;        // unit direction under the camera
+  uniform float seaTime, currentScale;
+  vec3 eastAt(vec3 d) { return normalize(vec3(d.z, 0.0, -d.x) + vec3(1e-6, 0.0, 0.0)); }
+  ${SEA_WIND_GLSL}
+  ${SHORE_GLSL}
+  // the current (m/s) as a vector in the tangent plane, from the baked map
+  vec3 currentAt(Look l, vec3 d) {
+    vec2 c = (textureGrad(currentMap, l.uv, l.dx, l.dy).rg * 255.0 - 128.0) / 127.0 * currentScale;
+    vec3 e = eastAt(d), n = cross(d, e);
+    return e * c.x + n * c.y;
+  }
   // the waves at d: the slope they give the surface (a tangent vector, rise
   // over run) and, into sig2, the mean square slope of all that is too fine
   // for a pixel fpM metres across
   // p: the place in metres from the anchor (close by from a finer source
   // than d, whose single precision holds only some 6 cm on this planet)
-  vec3 seaSlope(vec3 d, vec3 p, float fpM, float amp, out float sig2, out float eta) {
+  // windK: how rough the wind sea is here (seaWindAmp); deepK: how much of
+  // the open sea's trains is left (less on the shelf, where the shore's own come in)
+  vec3 seaSlope(vec3 d, vec3 p, float fpM, float windK, float deepK, out float sig2, out float eta) {
     vec3 g = vec3(0.0);
     sig2 = 0.0012;                                   // capillary ripples, never resolved
     eta = 0.0;                                       // the height of what is resolved (m)
     for (int i = 0; i < WAVES; i++) {
-      vec4 K = waveK[i]; float k = K.w, a = waveP[i].y * amp * waveGroup(K, p, float(i)), s = a * k;
+      vec4 K = waveK[i]; float k = K.w, a = waveP[i].y * mix(1.0, windK, waveP[i].z) * deepK * waveGroup(K, p, float(i)), s = a * k;
       // at least four pixels to a wavelength, else it is only roughness
       float f = 1.0 - smoothstep(0.08, 0.25, fpM * k / 6.2831853);
       float ph = k * dot(K.xyz, p) - waveP[i].x;
@@ -96,52 +174,102 @@ export const WATER_GLSL = /* glsl */`
 // The sea's surface moved by the same trains, for the near ground's vertices
 // (terrain-tiles.js: a vertex or two a metre close by): only the trains long
 // enough for the vertices about (spacing guessed from the distance), and
-// calmed over the last few metres of depth, so the shore stays put.
+// calmed over the last few metres of depth, so the shore stays put (there
+// the shore's own waves, which are never higher than 0.39 of the depth).
 export const WAVE_VS_GLSL = /* glsl */`
   #define WAVES ${WAVES}
-  uniform vec4 waveK[WAVES]; uniform vec2 waveP[WAVES]; uniform vec3 waveAnchor;
-  // each train in groups: its height rising and falling over some ten
-  // wavelengths along and across it (slow enough to leave the slope alone)
-  float waveGroup(vec4 K, vec3 p, float i) {
-    vec3 side = cross(K.xyz, waveAnchor);
-    return 1.0 + 0.55 * sin(0.083 * K.w * dot(p, side) + 1.7 * i) * cos(0.061 * K.w * dot(p, K.xyz) + 2.3 * i);
-  }
-  float seaHeightVS(vec3 d, float depth, float amp, float spacing) {
-    vec3 p = (d - waveAnchor) * radiusM; float eta = 0.0;
+  uniform vec4 waveK[WAVES]; uniform vec3 waveP[WAVES]; uniform vec3 waveAnchor;
+  ${SEA_WIND_GLSL}
+  ${SHORE_GLSL}
+  // depth (m, > 0), that of the coarse relief and its gradient, the vertices' spacing (m)
+  float seaHeightVS(vec3 d, float depth, float coarse, vec3 gradDepth, float windK, float spacing) {
+    vec3 p = (d - waveAnchor) * radiusM; float eta = 0.0, sEta, sBrk, sPh;
+    shoreWave(p, coarse, gradDepth, spacing, sEta, sBrk, sPh);
+    float deepK = 1.0 - 0.5 * shoreShare(coarse, length(gradDepth));
     for (int i = 0; i < WAVES; i++) {
-      vec4 K = waveK[i]; float k = K.w, a = waveP[i].y * amp * waveGroup(K, p, float(i));
+      vec4 K = waveK[i]; float k = K.w, a = waveP[i].y * mix(1.0, windK, waveP[i].z) * deepK * waveGroup(K, p, float(i));
       float f = 1.0 - smoothstep(0.08, 0.2, spacing * k / 6.2831853);
       float ph = k * dot(K.xyz, p) - waveP[i].x;
       eta += a * f * (sin(ph) - 0.125 * cos(2.0 * ph));
     }
-    return eta * smoothstep(0.0, 4.0, -depth);
+    return eta * smoothstep(0.0, 4.0, depth) + sEta * smoothstep(0.0, 0.5, depth);
   }
 `;
 
 // ---------------------------------------------------------------- waves
 /**
  * A wind sea for a wind blowing along `wind` (unit, tangent at `anchor`):
- * WAVES trains, lengths from ~3 to ~110 m about a peak at `peak` metres, the
- * crest directions spread cos² about the wind. Significant height `hs`.
+ * 18 trains in six bands of length from ~80 to ~4 m about a peak at `peak`
+ * metres, three directions to a band about the wind: a cos^2s spread, narrow
+ * (s ~ 8) at the peak and wide (s ~ 1, held to ±45°) in the short waves, each
+ * band turned at random within its spread and each train's length a little off its band's, so that
+ * no two make a regular pattern together. Significant height `hs`.
  */
 export function windSea(anchor, wind, { peak = 55, hs = 1.4, seed = 7 } = {}) {
   let s = seed; const rnd = () => (s = (s * 16807) % 2147483647) / 2147483647;
   const side = new THREE.Vector3().crossVectors(anchor, wind).normalize();
   const trains = []; let variance = 0;
-  for (let i = 0; i < WAVES; i++) {
-    const length = peak * Math.exp(0.7 - (i + rnd()) / WAVES * 3.6);   // ~110 m down to ~3 m
-    const k = TAU / length;
-    // a Pierson–Moskowitz-like share of the energy, by the length's ratio to the peak
-    const x = length / peak, energy = Math.pow(x, 3.5) * Math.exp(-1.25 * Math.pow(x, 4)) + 0.002;
-    const spread = (rnd() * 2 - 1) * (0.6 + 0.6 * i / WAVES) * 1.1;   // short waves less aligned
-    const dir = wind.clone().multiplyScalar(Math.cos(spread)).addScaledVector(side, Math.sin(spread)).normalize();
-    trains.push({ dir, k, omega: Math.sqrt(GRAVITY * k), energy, phase: rnd() * TAU });
-    variance += energy;
+  for (let b = 0; b < 6; b++) {
+    const band = peak * Math.exp(0.4 - (b + 0.5) / 6 * 3.0);             // ~80 m down to ~4 m
+    const x = band / peak, share = Math.pow(x, 3.5) * Math.exp(-1.25 * Math.pow(x, 4)) + 0.004;
+    // the spread's half width (rad): a cos^2s lobe holds most of its energy within ~1.2/sqrt(s)
+    const sExp = 8 * Math.pow(Math.min(1, x), 2.5) + 1, width = Math.min(0.75, 1.15 / Math.sqrt(sExp)), turn = (rnd() - 0.5) * 0.8 * width;
+    for (let j = -1; j <= 1; j++) {
+      const length = band * (0.86 + 0.28 * rnd()), k = TAU / length;
+      const a = turn + j * width * (0.6 + 0.5 * rnd());
+      const dir = wind.clone().multiplyScalar(Math.cos(a)).addScaledVector(side, Math.sin(a)).normalize();
+      // the middle direction holds the most: two crossing trains of a height
+      // and length make a lattice
+      const energy = share * (j === 0 ? 0.6 : 0.2);
+      trains.push({ dir, k, omega: Math.sqrt(GRAVITY * k), energy, phase: rnd() * TAU, wind: 1 });
+      variance += energy;
+    }
   }
-  // Hs = 4 sigma: share the variance out as amplitudes (a² / 2 each)
   const sigma2 = (hs / 4) ** 2;
   for (const t of trains) t.amp = Math.sqrt(2 * sigma2 * t.energy / variance);
   return trains;
+}
+
+/**
+ * Swell: `systems` of [direction it travels (unit, tangent), wavelength (m),
+ * significant height (m)], three long-crested trains each within a few
+ * degrees and a few per cent of length of one another (the sets: they beat).
+ */
+export function swell(anchor, systems, seed = 11) {
+  let s = seed; const rnd = () => (s = (s * 16807) % 2147483647) / 2147483647;
+  const trains = [];
+  for (const [dir0, length0, hs] of systems) {
+    const side = new THREE.Vector3().crossVectors(anchor, dir0).normalize(), amp = Math.sqrt(2 * (hs / 4) ** 2 / 3);
+    for (let j = -1; j <= 1; j++) {
+      const length = length0 * (1 + 0.06 * j + 0.03 * (rnd() - 0.5)), k = TAU / length, a = j * 0.09 + (rnd() - 0.5) * 0.04;
+      const dir = dir0.clone().multiplyScalar(Math.cos(a)).addScaledVector(side, Math.sin(a)).normalize();
+      trains.push({ dir, k, omega: Math.sqrt(GRAVITY * k), amp, phase: rnd() * TAU, wind: 0 });
+    }
+  }
+  return trains;
+}
+
+/**
+ * The whole sea about `anchor`: the wind sea about the wind there, and two
+ * swells: from the storms of this hemisphere's westerlies (40–60°, the
+ * southern ones the stronger: the 南部风暴带), travelling toward the equator
+ * and east, and a shorter one from the trades, travelling west and poleward.
+ */
+export function seaState(anchor, zonal) {
+  const lat = Math.asin(THREE.MathUtils.clamp(anchor.y, -1, 1)), hemi = lat < 0 ? -1 : 1;
+  const e = new THREE.Vector3(anchor.z, 0, -anchor.x); if (e.lengthSq() < 1e-8) e.set(1, 0, 0); e.normalize();
+  const n = new THREE.Vector3().crossVectors(anchor, e);
+  const wind = e.clone().multiplyScalar(zonal(lat)).addScaledVector(n, meridional(lat)).addScaledVector(e, 1e-3).normalize();
+  const along = (east, north) => e.clone().multiplyScalar(east).addScaledVector(n, north).normalize();
+  // from the storm belt: toward the equator from poleward of here (from far
+  // off in the belt itself, sideways and east); stronger in the south
+  const fromStorms = along(0.55, -hemi * (Math.abs(lat) < 50 * DEG ? 0.85 : 0.2));
+  const fromTrades = along(-0.85, hemi * 0.35);
+  const storms = hemi < 0 ? 1.0 : 0.7;
+  return [
+    ...windSea(anchor, wind, { hs: 1.4 }),
+    ...swell(anchor, [[fromStorms, 210, 0.9 * storms], [fromTrades, 140, 0.3]]),
+  ];
 }
 
 // ---------------------------------------------------------------- rivers
@@ -202,13 +330,9 @@ export class Sea {
   constructor(uniforms) {
     this.U = uniforms; this.anchor = null; this.trains = null; this.time = 0;
     uniforms.waveK.value = Array.from({ length: WAVES }, () => new THREE.Vector4(1, 0, 0, 0.1));
-    uniforms.waveP.value = Array.from({ length: WAVES }, () => new THREE.Vector2());
-  }
-  // the wind's direction at a place (clouds.js zonal belts: only east or west)
-  static windAt(d, zonal) {
-    const lat = Math.asin(THREE.MathUtils.clamp(d.y, -1, 1)), e = new THREE.Vector3(d.z, 0, -d.x);
-    if (e.lengthSq() < 1e-8) e.set(1, 0, 0);
-    return e.normalize().multiplyScalar(Math.sign(zonal(lat)) || 1);
+    uniforms.waveP.value = Array.from({ length: WAVES }, () => new THREE.Vector3());
+    // the shore's waves keep the longer swell's period
+    uniforms.shoreA0 = { value: 0.4 }; uniforms.shoreC = { value: 20 }; uniforms.shorePhase = { value: 0 };
   }
   update(dt, under, radius, zonal) {
     this.time += dt;
@@ -216,8 +340,12 @@ export class Sea {
     if (!this.anchor || this.anchor.angleTo(under) > 300e3 / radius) {
       // far off: a new sea about the new wind (the old one was out of sight)
       this.anchor = under.clone();
-      this.trains = windSea(this.anchor, Sea.windAt(this.anchor, zonal));
+      this.trains = seaState(this.anchor, zonal);
       U.waveAnchor.value.copy(this.anchor);
+      // the shore: a swell's period, the usual shelf; ~0.4 m out where it begins to feel the bottom
+      const sw = this.trains.find((t) => !t.wind), lat = Math.asin(THREE.MathUtils.clamp(this.anchor.y, -1, 1));
+      this.shoreOmega = sw.omega; U.shoreC.value = 2 * sw.omega / (SHELF * Math.sqrt(GRAVITY));
+      U.shoreA0.value = 0.16 + 0.14 * seaWindAmp(lat, zonal);
     } else if (this.anchor.angleTo(under) > 20e3 / radius) {
       // move the anchor, and the phases with it, so that nothing moves on the water
       const delta = this.anchor.clone().sub(under).multiplyScalar(radius);
@@ -227,8 +355,9 @@ export class Sea {
     this.trains.forEach((t, i) => {
       t.phase = (t.phase + t.omega * dt) % TAU;
       U.waveK.value[i].set(t.dir.x, t.dir.y, t.dir.z, t.k);
-      U.waveP.value[i].set(t.phase, t.amp);
+      U.waveP.value[i].set(t.phase, t.amp, t.wind);
     });
+    U.shorePhase.value = (this.time * this.shoreOmega) % TAU;
     U.seaTime.value = this.time % 3600;
   }
 }

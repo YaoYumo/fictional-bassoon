@@ -128,6 +128,8 @@ function volAmount() {
 bind('opt-air', (el) => { planet.air.visible = el.checked; });
 bind('opt-labels', (el) => { for (const m of LANDMARKS) m.el.hidden = !el.checked; });
 bind('opt-rivers', (el) => { U.riverMark.value = el.checked ? 1 : 0; for (const r of RIVERS) r.el.hidden = r.srcEl.hidden = r.mouthEl.hidden = !el.checked; });
+if (params.get('flow') === '1') $('opt-flow').checked = true;
+bind('opt-flow', (el) => { U.flowShow.value = el.checked ? 1 : 0; });
 bind('opt-exag', (el) => { planet.setExag(Number(el.value)); $('v-exag').textContent = `×${el.value}`; });
 bind('opt-cover', (el) => { U.cover.value = Number(el.value); $('v-cover').textContent = `${Math.round(el.value * 100)}%`; });
 bind('opt-relief', (el) => { U.relief.value = Number(el.value); $('v-relief').textContent = el.value; });

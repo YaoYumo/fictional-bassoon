@@ -5,7 +5,7 @@ let field = null;
 self.onmessage = ({ data }) => {
   if (data.type === 'init') {
     field = terrainField(unpackSnapshot(data.json, new Uint8Array(data.bin)));
-    if (data.rivers) field.rivers = prepareRivers(data.rivers);
+    if (data.rivers) field.rivers = prepareRivers(data.rivers, field);
     self.postMessage({ type: 'ready' });
     return;
   }

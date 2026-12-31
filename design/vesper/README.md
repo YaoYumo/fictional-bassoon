@@ -133,9 +133,23 @@ loading screen says why.
     the sphere, driven by the clouds' zonal winds, with the return flow piled against the western
     shores and the coasts holding it, plus a little direct wind drift. The ring sea turns its own
     gyre. Typical speed is 0.2–0.4 m/s, and the boundary currents reach ~1.4 m/s.
-  - Waves are a dozen long-crested trains spread about the local wind, ~3–110 m long (peak ~55 m,
-    significant height ~1.4 m, stronger under strong winds). At 0.17 g they are slow: a 55 m wave
-    has a 14 s period. They are laid out around an anchor under the camera, which follows it and
+  - Waves are built like a real sea: several systems at once, crossing one another (24 trains).
+    - The wind sea: six bands ~80–4 m long (peak ~55 m, significant height ~1.4 m, stronger under
+      strong winds), three directions to a band. The spread about the wind is narrow at the peak
+      and wide (up to ±45°) in the short waves, and each band is turned at random within it, so the
+      crests are short and broken. The wind follows the planet's belts: the trades blow toward the
+      equator and west, the westerlies poleward and east.
+    - Two swells come from other quarters: a long one (~210 m, ~0.9 m, weaker in the north) from
+      the storm belt of the hemisphere's westerlies, heading toward the equator and east, and a
+      lower one (~140 m) from the trades, heading west and poleward.
+    - At the shore (tiles), the swell turns to come in square to the depth contours. It shortens
+      as the water shoals (~70 m long over 5 m of water, ~30 m over 1 m) and steepens by Green's
+      law. It breaks at 0.78 of the depth, in sets along the coast. The contours come from the
+      coarse relief: on shelves this gentle (~1 m per km) the fine relief tangled the crests.
+      A shore much steeper or flatter than usual draws its waves too close together or too far
+      apart. Surf is drawn where they break: a white curl on the face of each crest, a foam bore
+      behind it, old foam in the surf zone and the wash at the edge.
+    At 0.17 g the waves are slow: a 55 m wave has a 14 s period. They are laid out around an anchor under the camera, which follows it and
     carries the phases over, so the sea never jumps. Each train is drawn only as fine as a pixel
     can hold. What it cannot hold becomes the roughness of the sun's glint (a Beckmann lobe).
   - From orbit, the currents show in the glint: a pattern carried along by the current (sped up
@@ -148,6 +162,22 @@ loading screen says why.
     From orbit a river is a line at least a pixel wide, fainter when narrower. On coarse tiles it is a band
     about the course. Once tiles are finer than the river is wide, it is the landform's own water
     (its signed distance to the bank), with ripples carried downstream at the river's speed.
+  - River flow field (水流矢量 checkbox or `?flow=1` shows it as arrows: direction is the flow,
+    length and colour the speed, blue slow and red fast). The tiles compute a current at each
+    vertex inside the channel (`channelField` in terrain-field.js):
+    - It runs the way the landform's channel runs, smoothed over a few vertices so it turns
+      through the bends instead of kinking where the straight reaches meet.
+    - It is fastest in mid-channel and slows toward the banks: speed goes as the 0.3rd power of
+      the depth share, so a bank runs at roughly 0.6 of mid-channel speed.
+    - In a bend, the fastest water is thrown to the outer bank and the inner bank goes slack.
+      Behind the point of a tight bend an eddy runs back upstream.
+    - Off each mouth (where the course first meets the sea), the outflow spreads into the sea as
+      a turbulent jet. It widens by an eighth of the way out and slows as one over the square root
+      of that distance. It carries silt colour and drives the sea's ripples there.
+    The shader adds the eddies and boils of a turbulent river on top: a divergence-free stir (the
+    curl of a noise) about 0.3 of the river's width across, carried downstream. Ripples and foam
+    streaks follow the sum. Each streak is laid out along the current in its own cell, four
+    overlapping cells to a point, so streaks curve with the flow instead of smearing.
   - River markers (the 河流标记 checkbox): each river has a name label, which sits halfway along
     the river from orbit and on the nearest stretch below ~265 km. Within ~1,270 km there are also
     labels for its source and its mouth. Clicking one shows its length and both ends. The course
