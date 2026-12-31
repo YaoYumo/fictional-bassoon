@@ -81,20 +81,25 @@ const SEA_WIND_GLSL = /* glsl */`
 const SHORE_GLSL = /* glsl */`
   uniform float shoreA0, shoreC, shorePhase;
   float shoreShare(float depth, float slope) {
-    return (1.0 - smoothstep(3.0, 8.0, depth)) * (1.0 - smoothstep(0.05, 0.15, slope)) * smoothstep(0.0002, 0.0006, slope) * step(0.0, depth);
+    return (1.0 - smoothstep(3.0, 8.0, depth)) * (1.0 - smoothstep(0.05, 0.15, slope)) * smoothstep(0.0002, 0.0006, slope) * smoothstep(0.0, 0.6, depth);
   }
-  // the slope it gives the surface; its height, how near breaking, the phase
-  vec3 shoreWave(vec3 p, float depth, vec3 gradDepth, float fpM, out float eta, out float brk, out float ph) {
-    float w = shoreShare(depth, length(gradDepth));
+  // the slope it gives the surface; its height, how near breaking, the phase.
+  // depth: the water's own (m); depthC, gradSmooth: the depth of the ground
+  // seen ~2 km coarse (terrain-field.js: the same wherever a tile asks, so
+  // that the crests run on from one tile into the next), for the phase
+  vec3 shoreWave(vec3 p, float depth, float depthC, vec3 gradSmooth, float fpM, out float eta, out float brk, out float ph) {
+    float w = shoreShare(depthC, length(gradSmooth)) * smoothstep(0.0, 0.3, depth);
     eta = 0.0; brk = 0.0; ph = 0.0;
     if (w <= 0.0) return vec3(0.0);
-    float sq = sqrt(max(depth, 0.03));
+    float sq = sqrt(max(depthC, 0.03));
     ph = shoreC * sq + shorePhase;
-    vec3 gph = gradDepth * (0.5 * shoreC / sq);          // the phase's gradient (seaward)
+    vec3 gph = gradSmooth * (0.5 * shoreC / sq);          // the phase's gradient (seaward)
     float kl = length(gph), fade = 1.0 - smoothstep(0.08, 0.25, fpM * kl / 6.2831853);
-    // sets: higher and lower stretches of the shore, a few hundred metres long
-    float sets = 0.7 + 0.3 * sin(dot(p, vec3(0.0071, 0.0043, -0.0057)) + 0.13 * shorePhase) * cos(dot(p, vec3(-0.0031, 0.0067, 0.0049)));
-    float A0 = shoreA0 * sets * pow(14.0 / max(depth, 0.3), 0.25), cap = 0.39 * max(depth, 0.0);
+    // sets, and crests broken along their length: higher and lower stretches
+    // of the shore some 100-400 m long, wandering slowly
+    float sets = sin(dot(p, vec3(0.0071, 0.0043, -0.0057)) + 0.13 * shorePhase) * cos(dot(p, vec3(-0.0031, 0.0067, 0.0049)) - 0.05 * shorePhase);
+    sets = 0.55 + 0.45 * sets * (0.6 + 0.4 * sin(dot(p, vec3(0.023, -0.017, 0.011)) + 0.3 * shorePhase));
+    float A0 = shoreA0 * sets * pow(6.0 / max(depth, 0.3), 0.25), cap = 0.39 * max(depth, 0.0);
     float A = min(A0, cap) * w;
     brk = smoothstep(0.75, 1.0, A0 / max(cap, 1e-3)) * w;
     // pitched forward as it nears breaking: the shoreward face the steeper
@@ -181,11 +186,11 @@ export const WAVE_VS_GLSL = /* glsl */`
   uniform vec4 waveK[WAVES]; uniform vec3 waveP[WAVES]; uniform vec3 waveAnchor;
   ${SEA_WIND_GLSL}
   ${SHORE_GLSL}
-  // depth (m, > 0), that of the coarse relief and its gradient, the vertices' spacing (m)
+  // depth (m, > 0), that of the ground seen ~2 km coarse and its gradient, the vertices' spacing (m)
   float seaHeightVS(vec3 d, float depth, float coarse, vec3 gradDepth, float windK, float spacing) {
     vec3 p = (d - waveAnchor) * radiusM; float eta = 0.0, sEta, sBrk, sPh;
-    shoreWave(p, coarse, gradDepth, spacing, sEta, sBrk, sPh);
-    float deepK = 1.0 - 0.5 * shoreShare(coarse, length(gradDepth));
+    shoreWave(p, depth, coarse, gradDepth, spacing, sEta, sBrk, sPh);
+    float deepK = 1.0 - 0.35 * shoreShare(coarse, length(gradDepth));
     for (int i = 0; i < WAVES; i++) {
       vec4 K = waveK[i]; float k = K.w, a = waveP[i].y * mix(1.0, windK, waveP[i].z) * deepK * waveGroup(K, p, float(i));
       float f = 1.0 - smoothstep(0.08, 0.2, spacing * k / 6.2831853);
@@ -345,7 +350,7 @@ export class Sea {
       // the shore: a swell's period, the usual shelf; ~0.4 m out where it begins to feel the bottom
       const sw = this.trains.find((t) => !t.wind), lat = Math.asin(THREE.MathUtils.clamp(this.anchor.y, -1, 1));
       this.shoreOmega = sw.omega; U.shoreC.value = 2 * sw.omega / (SHELF * Math.sqrt(GRAVITY));
-      U.shoreA0.value = 0.16 + 0.14 * seaWindAmp(lat, zonal);
+      U.shoreA0.value = 0.12 + 0.1 * seaWindAmp(lat, zonal);
     } else if (this.anchor.angleTo(under) > 20e3 / radius) {
       // move the anchor, and the phases with it, so that nothing moves on the water
       const delta = this.anchor.clone().sub(under).multiplyScalar(radius);

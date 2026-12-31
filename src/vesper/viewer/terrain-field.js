@@ -96,7 +96,8 @@ export function faceDir(face, a, b, out) {
  * tile's centre, kept apart so that single precision stays fine to the
  * centimetre), dir (3), h (metres), grad (3, the tangent gradient of the
  * height in m/m: the normal is up − grad), hc and gradc (the same for the
- * relief only as fine as COARSE, which the viewer exaggerates),
+ * relief only as fine as COARSE, which the viewer exaggerates; under the
+ * sea the field's own heights at COARSE, for the shore's waves),
  * rgb (sRGB bytes, 4), skirt (metres to hang down, 0 on the tile itself).
  */
 export function buildTile(field, { face, level, ix, iy, N = 32 }) {
@@ -138,6 +139,12 @@ export function buildTile(field, { face, level, ix, iy, N = 32 }) {
   const rel = new Float32Array(nv * 3), dir = new Float32Array(nv * 3), h = new Float32Array(nv), grad = new Float32Array(nv * 3), rgb = new Uint8Array(nv * 4), skirt = new Float32Array(nv);
   const hc = new Float32Array(nv), gradc = new Float32Array(nv * 3), c = [0, 0, 0];
   const riv = new Float32Array(nv * 4), flow = new Float32Array(nv * 3);
+  // under the sea, the depth seen ~3 km coarse, asked of the field itself at
+  // each vertex: the same wherever a tile asks, so that the shore's waves
+  // (water.js), whose crests follow its contours, run on from tile to tile
+  let SH = null;
+  for (let k = 0; k < ring * ring; k++) if (H[k] < 0) { SH = new Float64Array(ring * ring); break; }
+  if (SH) { const q = {}; for (let k = 0; k < ring * ring; k++) { q.x = D[3 * k]; q.y = D[3 * k + 1]; q.z = D[3 * k + 2]; SH[k] = field.height(q, COARSE); } }
   const near = field.rivers ? riversNear(field.rivers, C, (Math.PI / 2) / (1 << level) * 0.75 + 30e3 / R) : null;
   const bend = near ? channelField(D, RV, FX, FY, FZ, HW, ring, R, spacing * R) : null;
   // the tangent gradient of heights A (m/m) at ring index k, from the neighbours' positions
@@ -158,7 +165,8 @@ export function buildTile(field, { face, level, ix, iy, N = 32 }) {
     const k = (j + 1) * ring + i + 1, o = j * n1 + i, ux = D[3 * k], uy = D[3 * k + 1], uz = D[3 * k + 2];
     const cu = slopeOf(H, k, grad, 3 * o);
     if (HC === H || freq <= COARSE) gradc.set(grad.subarray(3 * o, 3 * o + 3), 3 * o); else slopeOf(HC, k, gradc, 3 * o);
-    dir[3 * o] = ux; dir[3 * o + 1] = uy; dir[3 * o + 2] = uz; h[o] = H[k]; hc[o] = HC[k];
+    if (H[k] < 0) { slopeOf(SH, k, gradc, 3 * o); }
+    dir[3 * o] = ux; dir[3 * o + 1] = uy; dir[3 * o + 2] = uz; h[o] = H[k]; hc[o] = H[k] < 0 ? SH[k] : HC[k];
     rel[3 * o] = ux - C.x; rel[3 * o + 1] = uy - C.y; rel[3 * o + 2] = uz - C.z;
     d.x = ux; d.y = uy; d.z = uz;
     if (G) { field.groundFreq = freq; field._ground = G[k]; }

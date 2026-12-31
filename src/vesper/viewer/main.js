@@ -130,6 +130,14 @@ bind('opt-labels', (el) => { for (const m of LANDMARKS) m.el.hidden = !el.checke
 bind('opt-rivers', (el) => { U.riverMark.value = el.checked ? 1 : 0; for (const r of RIVERS) r.el.hidden = r.srcEl.hidden = r.mouthEl.hidden = !el.checked; });
 if (params.get('flow') === '1') $('opt-flow').checked = true;
 bind('opt-flow', (el) => { U.flowShow.value = el.checked ? 1 : 0; });
+if (params.get('tilepx')) { const sel = $('opt-mesh'), v = params.get('tilepx'); if (![...sel.options].some((o) => o.value === v)) sel.add(new Option(`${v} 像素一个顶点`, v)); sel.value = v; }
+bind('opt-mesh', (el) => { tiles.pixels = Number(el.value); });
+if (params.get('range')) $('opt-range').value = params.get('range');
+bind('opt-range', (el) => {
+  const km = Number(el.value); tiles.range = km > 0 ? km * 1000 : Infinity;
+  $('range-note').textContent = km > 0 ? `${km} km 外的地面网格迅速变粗（那里有大气雾）。省得不多（10 km 也只少约 6% 的瓦片，因为瓦片几乎都在脚下），真正省显卡的是上面的「地面网格」。` : '一直细到地平线（和 40 km 只差 1–2% 的瓦片）。';
+});
+if (params.get('exag')) $('opt-exag').value = params.get('exag');
 bind('opt-exag', (el) => { planet.setExag(Number(el.value)); $('v-exag').textContent = `×${el.value}`; });
 bind('opt-cover', (el) => { U.cover.value = Number(el.value); $('v-cover').textContent = `${Math.round(el.value * 100)}%`; });
 bind('opt-relief', (el) => { U.relief.value = Number(el.value); $('v-relief').textContent = el.value; });

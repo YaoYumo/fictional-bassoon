@@ -114,11 +114,16 @@ loading screen says why.
     `Planet.colorAt` (the test checks both).
   - The ground near the camera is a quadtree of 64×64 tiles on a cube sphere, levels 3–16
     (3.3 km down to 0.4 m between vertices). A tile splits once a vertex spacing covers more
-    than 3 screen pixels (`?tilepx=` changes that). Coarse levels load first. A level is only
+    than 3 screen pixels (the 地面网格 menu or `?tilepx=`: 4 draws ~1/3 fewer tiles, 5 about
+    half, 8 ~70% fewer). Coarse levels load first. A level is only
     replaced once all its visible children are ready. Skirts hide the cracks.
+  - 近地细节范围 (`?range=` in km, 0 for no limit, default 40): beyond it the tiles coarsen fast
+    (the needed pixel size grows as distance^1.5). It saves little, since nearly all tiles lie
+    near the camera: at 2 m up, 40 km draws ~1% fewer tiles than no limit and 10 km ~6% fewer.
+    The mesh setting above is what saves the GPU.
   - The globe is drawn only where no tile is (a stencil bit), so the two never fight.
   - Only relief as coarse as the maps is exaggerated. Finer relief stays true, so a river bank
-    stays a bank, not a ×3 cliff.
+    stays a bank, not a ×3 cliff. At 地形夸张 ×1 (`?exag=1`) every height is true.
   - The globe is a cube sphere now, and its relief shading samples along the sphere itself, so
     nothing pinches at the poles.
   - The camera comes down to 25 m above the ground. Zoom works on height, the view tips toward
@@ -174,10 +179,18 @@ loading screen says why.
     - Off each mouth (where the course first meets the sea), the outflow spreads into the sea as
       a turbulent jet. It widens by an eighth of the way out and slows as one over the square root
       of that distance. It carries silt colour and drives the sea's ripples there.
-    The shader adds the eddies and boils of a turbulent river on top: a divergence-free stir (the
-    curl of a noise) about 0.3 of the river's width across, carried downstream. Ripples and foam
-    streaks follow the sum. Each streak is laid out along the current in its own cell, four
-    overlapping cells to a point, so streaks curve with the flow instead of smearing.
+    The river's surface is drawn from that field (planet-view.js `RIVER_FLOW_GLSL`):
+    - Ripples: five layers of noise (6, 3.7, 2.3, 0.8 and 0.4 m), each sliding its own way about
+      the current and the wind, carried in two phases that cross-fade so they never stretch.
+      Still water (under ~0.1 m/s) carries only the wind's ripples. Only rapids (over ~1.4 m/s)
+      get foam.
+    - Boils: lighter patches of silt, a couple of river widths across, carried downstream.
+    - Through the water: the bed shows through, displaced along the surface's tilt in
+      proportion to the depth (refraction), crossed by caustics (a net of light that crawls over
+      it, 40% as bright at 4 m) and darkened by silt the deeper it is.
+    - Glints: the sun's glint off the ripples, as on the sea.
+    The sea shallows use the same bed, refraction and caustics, over sand. The wash runs up and
+    back a few metres at the water's edge, broken into a lace.
   - River markers (the 河流标记 checkbox): each river has a name label, which sits halfway along
     the river from orbit and on the nearest stretch below ~265 km. Within ~1,270 km there are also
     labels for its source and its mouth. Clicking one shows its length and both ends. The course

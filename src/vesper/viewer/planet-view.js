@@ -118,6 +118,49 @@ const RIVER_FLOW_GLSL = /* glsl */`
     }
     return sum / sqrt(max(ww, 1e-4)) + 0.5;
   }
+  // value noise and its gradient
+  vec3 gNoiseD(vec2 p) {
+    vec2 i = floor(p), f = fract(p), u = f * f * (3.0 - 2.0 * f), du = 6.0 * f * (1.0 - f);
+    float a = gHash21(i), b = gHash21(i + vec2(1.0, 0.0)), c = gHash21(i + vec2(0.0, 1.0)), e = gHash21(i + vec2(1.0, 1.0));
+    float k1 = b - a, k2 = c - a, k3 = a - b - c + e;
+    return vec3(a + k1 * u.x + k2 * u.y + k3 * u.x * u.y, du * vec2(k1 + k3 * u.y, k2 + k3 * u.x));
+  }
+  // the river's surface: three wide sets of ripples (~6, 3.7, 2.3 m) and two
+  // fine ones (0.8, 0.4 m), each carried at its own pace and a little across
+  // the current (a flow map's two phases), their coordinates pushed about by
+  // a noise so that they break up rather than run in rows. The slope (east,
+  // north of the tile's frame); into s2 the mean square slope of what a pixel
+  // fpM metres across cannot hold
+  vec2 riverRipples(vec2 P, vec2 F, float t, float fpM, out float s2) {
+    vec2 warp = vec2(gNoise(P / 5.0), gNoise(P / 5.0 + 17.0)) - 0.5;
+    float sp = length(F); vec2 fd = sp > 1e-3 ? F / sp : vec2(0.8, 0.6);
+    float cyc = 5.0, p0 = fract(t / cyc), p1 = fract(t / cyc + 0.5), w0 = 1.0 - abs(2.0 * p0 - 1.0);
+    vec2 g = vec2(0.0); s2 = 0.0;
+    for (int i = 0; i < 5; i++) {
+      float fi = float(i);
+      float L = i == 0 ? 6.0 : i == 1 ? 3.7 : i == 2 ? 2.3 : i == 3 ? 0.8 : 0.4;
+      float A = i < 3 ? 0.07 : 0.09;
+      float an = i == 0 ? 0.0 : i == 1 ? 0.45 : i == 2 ? -0.5 : i == 3 ? 0.8 : -0.3;
+      float k = i == 0 ? 1.0 : i == 1 ? 0.85 : i == 2 ? 1.15 : i == 3 ? 1.3 : 0.9;
+      float f = gFade(fpM, L);
+      s2 += 0.5 * A * A * (1.0 - f);
+      if (f <= 0.0) continue;
+      vec2 v = mat2(cos(an), sin(an), -sin(an), cos(an)) * fd * (sp * k + 0.12);
+      vec2 q = P / L + warp * 0.8 + fi * 7.1;
+      vec3 n0 = gNoiseD(q - v * (cyc * (p0 - 0.5) / L)), n1 = gNoiseD(q - v * (cyc * (p1 - 0.5) / L) + 3.7);
+      g += mix(n1.yz, n0.yz, w0) * (A * f);
+    }
+    return g;
+  }
+  // the sun's caustics on the bed under shallow water: a bright net crawling
+  // over it (two cell patterns' edges, drifting apart), weaker the deeper (at
+  // 4 m and more 40% of the shallows')
+  float caustics(vec2 P, float t, float depth) {
+    vec2 id;
+    vec4 a = gVoronoi(P / 1.1 + vec2(0.11, 0.07) * t, id), b = gVoronoi(P / 0.75 + vec2(-0.06, 0.12) * t + 3.3, id);
+    float na = 1.0 - smoothstep(0.0, 0.2, a.y - a.x), nb = 1.0 - smoothstep(0.0, 0.2, b.y - b.x);
+    return smoothstep(0.3, 1.1, 0.65 * (na + nb)) * mix(1.0, 0.4, smoothstep(0.3, 4.0, depth)) * smoothstep(0.0, 0.12, depth);
+  }
   // to see the field itself (水流矢量): an arrow to a cell some 26 pixels
   // across, as long as the current is fast and coloured by it (blue slow,
   // green, red fast: ref m/s and more)
@@ -258,15 +301,24 @@ const PLANET_FS = /* glsl */`
   #endif
     }
     // water: the sea's waves and currents, the rivers' ripples, both with the
-    // sun's glint as rough as what the pixel cannot hold (ice has none)
+    // sun's glint as rough as what the pixel cannot hold (ice has none). Close
+    // by, where the water is shallow and clear enough, the bed shows through:
+    // bent by the surface's slope (refraction: the deeper the more), with the
+    // sun's caustics crawling over it, and taken by the water with depth.
     float wet = h < 0.0 ? 1.0 - smoothstep(0.2, 0.4, dot(albedo, vec3(0.3, 0.5, 0.2))) : riv;
     vec2 flowF = vec2(0.0); float flowRef = 1.0;      // the current here (m/s, east and north of the tile's frame)
     if (wet > 0.002) {
       vec3 wn = d, base; float sig2, foam = 0.0;
+      // the light on a surface facing up: for the bed under the water and the water's body
+      vec3 lit = sunC * max(mu, 0.0) * 2.1 * smoothstep(-0.05, 0.12, mu) + skyC * 0.06 * day + vec3(0.004);
       // the place in metres from the waves' anchor: on the tiles from their
       // own fine coordinates, which hold a millimetre
   #ifdef TILE
       vec3 wp = vDetail + detToWave;
+      vec2 P = vec2(dot(vDetail, detE), dot(vDetail, detN));
+      // the water's depth (m), how far one sees into it (m), what it takes
+      // of the bed's light per metre, the bed lit
+      float depthW = 0.0, clear = 1.0; vec3 absorb = vec3(0.3), bedCol = col;
   #else
       vec3 wp = (d - waveAnchor) * radiusM;
   #endif
@@ -287,8 +339,8 @@ const PLANET_FS = /* glsl */`
         // at the shore: the swell turned square to the depth's contours,
         // shortening and steepening until it breaks
         float depth = -h;
-        sg = shoreWave(wp, vDc, vSeabed, fpM, sEta, sBrk, sPh);
-        deepK = 1.0 - 0.5 * shoreShare(vDc, length(vSeabed));
+        sg = shoreWave(wp, depth, vDc, vSeabed, fpM, sEta, sBrk, sPh);
+        deepK = 1.0 - 0.35 * shoreShare(vDc, length(vSeabed));
   #endif
         vec3 g = seaSlope(d, wp, fpM, amp, deepK, sig2, eta) + sg; eta += sEta;
         float rough = smoothstep(-0.28, 0.28, stir);
@@ -304,7 +356,11 @@ const PLANET_FS = /* glsl */`
         base = mix(vec3(dot(col, vec3(0.3, 0.5, 0.2))), col, 0.8) * vec3(0.62, 0.62, 0.68);
   #ifdef TILE
         // the river's silt carried out in its plume
-        base = mix(base, vec3(0.05, 0.042, 0.03) * (sunC * max(mu, 0.0) * 2.1 + skyC * 0.06 * day), plume * 0.45);
+        base = mix(base, vec3(0.05, 0.042, 0.03) * lit, plume * 0.45);
+        // the shallows: a sandy bed through clear water, lost some 4 m down
+        // (less where the river's silt comes out)
+        depthW = depth; clear = mix(4.0, 0.9, plume); absorb = vec3(0.38, 0.09, 0.06);
+        bedCol = vec3(0.30, 0.25, 0.18) * lit;   // wet sand
   #endif
         // whitecaps: where the wind is strong, on the highest crests of a wave
         // group, in patches drawn out downwind and drifting, broken up into
@@ -340,44 +396,72 @@ const PLANET_FS = /* glsl */`
           float old = smoothstep(0.0, 0.3, lace + 0.15) * 0.25;
           foam = max(foam, max(line, old) * sBrk * surfSeen);
         }
-        float wash = 1.0 - smoothstep(0.05, 0.4, depth);
-        foam = max(foam, wash * 0.85 * surfSeen * smoothstep(0.0, 0.6, amp));
+        // the wash: a band a few metres wide at the water's edge (how far from
+        // it, from the depth and how fast it deepens: on a shelf this gentle
+        // the last 0.4 m of depth reach hundreds of metres out), running up
+        // and back with the waves, broken into a lace
+        float deepen = max(length(vec2(dFdx(depth), dFdy(depth))) / fpM, 1e-4), fromEdge = depth / deepen;
+        float reach = 2.5 + 2.0 * sin(shorePhase + 0.7);
+        float wash = (1.0 - smoothstep(0.3 * reach, reach, fromEdge)) * (1.0 - smoothstep(0.3, 0.8, depth));
+        float washLace = smoothstep(-0.15, 0.25, carried(wp / 1.5 + 9.0, cur * 4.0, 6.0, fpM / 1.5));
+        foam = max(foam, wash * mix(0.35, 0.85, washLace) * surfSeen * smoothstep(0.0, 0.6, amp));
   #endif
       } else {
-        // a river: ripples carried down it at its own pace, rougher where it runs fast
+        // a river: muddy water, its surface carried down it at its own pace
         float sp = length(rflow);
+        vec3 silt = vec3(0.07, 0.06, 0.042);
   #ifdef TILE
-        // the mean current and the eddies on it, as big as about half the river is wide
-        vec2 P = vec2(dot(vDetail, detE), dot(vDetail, detN)), f2 = vec2(dot(rflow, detE), dot(rflow, detN));
+        // the current: the tiles' mean field and the eddies on it, as big as
+        // about 0.3 of the river is wide
+        vec2 f2 = vec2(dot(rflow, detE), dot(rflow, detN));
         float Le = clamp(0.3 * vRiv.z, 6.0, 45.0);
         vec2 stir = riverStir(P, f2, Le, seaTime) * (0.5 * length(f2) + 0.1) * (1.0 - smoothstep(0.3 * Le, Le, fpM));
-        flowF = f2 + stir;
-        rflow = detE * flowF.x + detN * flowF.y; sp = length(rflow);
-  #endif
+        flowF = f2 + stir; sp = length(flowF);
+        // how far across (from the landform's own edge where it knows it, else
+        // from the course) and how deep: the bank shelving ~1 in 20 to 6 m
+        float across = vRiv.y < 1000.0 ? clamp(1.0 + vRiv.y / max(vRiv.z, 1.0), 0.0, 1.0) : clamp(abs(vRiv.x) / max(vRiv.z, 1.0), 0.0, 1.0);
+        depthW = vRiv.y < 1000.0 ? clamp(-vRiv.y * 0.05, 0.0, 6.0) : (1.0 - across) * 4.0;
+        clear = 0.9; absorb = vec3(0.12, 0.18, 0.32);
+        // still water carries no pattern; the shallows are calmer, rapids rougher
+        float moving = smoothstep(0.04, 0.15, sp), calm = mix(0.35, 1.0, smoothstep(0.2, 2.5, depthW)), rapid = smoothstep(1.4, 2.4, sp);
+        float s2r; vec2 rg = riverRipples(P, flowF * moving, seaTime, fpM, s2r);
+        // slicks: smoother and rougher bands drawn out down the current, laid
+        // out along it where it is (they show in the sky's and the sun's reflection)
+        float fs = gFade(fpM, 1.6), fq = gFade(fpM, 0.5);
+        float streak = riverStreaks(P, flowF, seaTime, fq);
+        float slick = mix(1.0, mix(0.45, 1.5, smoothstep(0.3, 0.7, streak)), moving * gFade(fpM, 8.0));
+        float rough = calm * slick * (1.0 + 0.8 * rapid);
+        sig2 = (0.0012 + s2r * calm) * slick * (1.0 + 2.0 * rapid);
+        wn = normalize(d - (detE * rg.x + detN * rg.y) * rough);
+        // white water only where it runs fast, and a lace close along the banks
+        foam = rapid * smoothstep(0.55, 0.8, streak) * fs + smoothstep(0.88, 1.0, across) * smoothstep(0.5, 0.75, streak) * 0.3 * fq * moving;
+        foam = mix(rapid * 0.15, foam, fs);
+        bedCol = col;
+        // boils: lighter patches where the eddies bring the silt up, carried down it
+        float bc = 18.0, b0 = fract(seaTime / bc), b1 = fract(seaTime / bc + 0.5), bw = 1.0 - abs(2.0 * b0 - 1.0);
+        float boil = mix(gNoise((P - f2 * bc * (b1 - 0.5)) / (2.0 * Le) + 5.0), gNoise((P - f2 * bc * (b0 - 0.5)) / (2.0 * Le)), bw);
+        silt *= 0.8 + 0.45 * smoothstep(0.3, 0.8, boil) * moving * gFade(fpM, 2.0 * Le);
+  #else
         sig2 = 0.0015 + 0.004 * sp;
         wn = normalize(d - ripples(d, wp, rflow, 3.0, 6.0, fpM) * (0.5 + 0.3 * sp));
-        vec3 silt = vec3(0.020, 0.034, 0.036);
-  #ifdef TILE
-        // close by: the river's shape across (deep and dark in the channel, the
-        // bed showing through toward the banks), streaks of foam and bubbles
-        // drawn out down the current and carried at its pace, white water
-        // where it runs fast, and a lace of foam along the banks
-        if (vRiv.z > 0.5 && fpM < 6.0) {
-          // how far across: from the landform's own edge where it knows it, else from the course
-          float across = vRiv.y < 1000.0 ? clamp(1.0 + vRiv.y / max(vRiv.z, 1.0), 0.0, 1.0) : clamp(abs(vRiv.x) / max(vRiv.z, 1.0), 0.0, 1.0);
-          silt = mix(silt, vec3(0.055, 0.050, 0.038), smoothstep(0.55, 1.0, across) * 0.8);
-          // two scales of streak, each gone before a pixel is a third of its width
-          float fs = gFade(fpM, 1.6), fq = gFade(fpM, 0.5);
-          float streak = riverStreaks(P, flowF, seaTime, fq);
-          float fast = smoothstep(0.9, 2.2, sp);
-          foam = smoothstep(0.6 - 0.2 * fast, 0.85, streak) * (0.18 + 0.82 * fast) * fs;
-          foam = max(foam, smoothstep(0.75, 1.0, across) * smoothstep(0.35, 0.7, streak) * 0.6 * fs);
-          // a far-off river: its foam only as a share
-          foam = mix(fast * 0.12, foam, fs);
-        }
   #endif
-        base = silt * (sunC * max(mu, 0.0) * 2.1 * smoothstep(-0.05, 0.12, mu) + skyC * 0.06 * day + vec3(0.004));
+        base = silt * lit;
       }
+  #ifdef TILE
+      // the bed through the water: bent by the surface's slope, the more the
+      // deeper; its own grain and the caustics close by; its light taken by
+      // the water (red first in the sea, blue first in a muddy river)
+      float seen = exp(-depthW / clear);
+      if (seen > 0.01) {
+        vec3 ws = d - wn; vec2 Pr = P + vec2(dot(ws, detE), dot(ws, detN)) * depthW * 4.0;
+        float tone = 1.0, fb = gFade(fpM, 0.6);
+        if (fb > 0.0) {
+          tone += fb * ((gNoise(Pr / 0.9) - 0.5) * 0.35 + (gNoise(Pr / 0.25 + 11.0) - 0.5) * 0.2 * gFade(fpM, 0.2));
+          tone += fb * caustics(Pr, seaTime, depthW) * 1.3 * smoothstep(0.0, 0.15, mu);
+        }
+        base = mix(base, bedCol * tone * exp(-depthW * absorb), seen);
+      }
+  #endif
       float fres = 0.02 + 0.98 * pow(1.0 - max(dot(wn, v), 0.0), 5.0);
       // the sky it mirrors: from low down the sky's own colour that way (the
       // sunset's orange toward the sun, violet behind), from high up its blue

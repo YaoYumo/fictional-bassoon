@@ -20,6 +20,10 @@ export class TerrainTiles {
     this.queue = [];
     this.index = new THREE.BufferAttribute(tileIndex(N), 1);
     this.pixels = 3;             // the most a vertex spacing may cover on screen
+    // full detail this far off (m; from high up at least three times the
+    // height): beyond it the tiles coarsen quickly (the haze takes the detail
+    // there anyway), down to those as coarse as the globe's maps
+    this.range = 40e3;
     this.enabled = true; this.stats = { drawn: 0, built: 0, ms: 0 };
   }
 
@@ -105,7 +109,7 @@ export class TerrainTiles {
     const cam = view.uniforms.camPos.value, dc = cam.length(), camDir = tmp.copy(cam).normalize().clone();
     const top = 1 + 12000 * exag / R, horizon = Math.acos(Math.min(1, 1 / dc)) + Math.acos(1 / top);
     const focal = viewHeight / (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2)), now = performance.now();
-    const want = [], far = Math.max(FAR / R, 2 * (dc - 1));
+    const want = [], far = Math.max(FAR / R, 2 * (dc - 1)), fullTo = Math.max(this.range / R, 3 * (dc - 1));
     const spacing = (level) => Math.PI / 2 / (1 << level) / N;
     const child = (n, k) => this.node(n.face, n.level + 1, 2 * n.ix + (k & 1), 2 * n.iy + (k >> 1));
     // whether a node can be seen (over the horizon, in the frustum) and how far off it is
@@ -132,7 +136,8 @@ export class TerrainTiles {
       // the detail anyway: by the horizon from the ground the tiles would
       // otherwise number thousands (from up high nothing is that much
       // further off than the ground below, and all keeps the full detail)
-      const px = this.pixels * Math.max(1, Math.sqrt(dist / far));
+      let px = this.pixels * Math.max(1, Math.sqrt(dist / far));
+      if (dist > fullTo) px *= Math.pow(dist / fullTo, 1.5);
       const need = (l) => spacing(l) / dist * focal > px;
       const prio = n.level + Math.min(0.999, dist / (spacing(n.level) * N) / 40);
       if (n.level < MIN_LEVEL) { if (need(MIN_LEVEL)) for (let k = 0; k < 4; k++) visit(child(n, k)); return; }
