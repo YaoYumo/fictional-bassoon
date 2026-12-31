@@ -21,6 +21,7 @@
 // Needs EXT_color_buffer_float; without it the 2D deck stays.
 import * as THREE from 'three';
 import { CLOUD_GLSL } from './clouds.js';
+import { ATMO_GLSL } from './atmosphere.js';
 import { cloudNoise } from './noise3d.js';
 
 export const QUALITY = {
@@ -45,7 +46,8 @@ const MARCH_FS = /* glsl */`
   #define PI 3.141592653589793
   struct Look { vec2 uv; vec2 dx; vec2 dy; };
   ${CLOUD_GLSL}
-  uniform sampler2D depthMap, heightMap; uniform sampler3D noiseVol;
+  ${ATMO_GLSL}
+  uniform sampler2D depthMap, heightMap; uniform sampler3D noiseVol; uniform float inAir;
   uniform mat4 invPVS; uniform vec3 camPos, sunDir;
   uniform float rBot, rTop, exag, sigmaK, noiseScale, pxRad, frame, radiusM;
   uniform int maxSteps, lightSteps;
@@ -113,7 +115,9 @@ const MARCH_FS = /* glsl */`
     float graze = 1.0 - abs(dot(normalize(ro + rd * (t0 + 0.3 * len)), rd));
     lod = max(lod, 2.5 * smoothstep(0.6, 0.95, graze));
     float mu = dot(rd, sunDir), phase = mix(hg(mu, 0.62), hg(mu, -0.25), 0.3);
-    float T = 1.0; vec3 L = vec3(0.0);
+    float T = 1.0; vec3 L = vec3(0.0); vec2 tw = vec2(0.0);
+    // the sunlight's colour where the ray enters the clouds (atmosphere.js)
+    vec3 sunCol = sunTintAt((ro + rd * t0) * radiusM, sunDir, radiusM) * vec3(1.0, 0.97, 0.92);
     for (int i = 0; i < 160; i++) {
       if (i >= n || T < 0.02) break;
       float t = t0 + (float(i) + jit) * dt;
@@ -132,17 +136,22 @@ const MARCH_FS = /* glsl */`
       float beer = exp(-od * sigmaK), ms = max(beer, 0.32 * exp(-od * sigmaK * 0.2));
       // the planet's shadow and the sunset colour of low sun
       float lit = smoothstep(-0.035, 0.04, sunUp);
-      vec3 sunCol = mix(vec3(1.0, 0.45, 0.24), vec3(1.0, 0.97, 0.92), smoothstep(-0.02, 0.3, sunUp));
       float day = smoothstep(-0.12, 0.2, sunUp);
       vec3 S = sunCol * lit * 2.5 * (phase * beer + 0.55 * ms) + SKY * day * (0.06 + 0.12 * h0) + vec3(0.002);
       // the haze between, as over the far ground (planet-view.js): along the
       // way through the air, toward the pale sky at the horizon
       float path = min(t, 0.012 / max(abs(dot(up, rd)), 0.03));
       float hz = 1.0 - exp(-pow(path / 0.1, 1.42));
-      S = mix(S, vec3(0.62, 0.72, 0.86) * day * 0.9, hz * 0.85);
+      S = mix(S, vec3(0.62, 0.72, 0.86) * day * 0.9, hz * 0.85 * (1.0 - inAir));
       float tr = exp(-dens * sigmaK * dt);
-      L += T * S * (1.0 - tr);
+      L += T * S * (1.0 - tr); tw += vec2(t, 1.0) * T * (1.0 - tr);
       T *= tr;
+    }
+    // from inside the air, the air between as over the ground: the same
+    // model as the sky's, out to the clouds' mean depth
+    if (inAir > 0.0 && tw.y > 1e-3) {
+      vec3 Ta, ins = atmScatter(ro * radiusM, rd, tw.x / tw.y * radiusM, sunDir, radiusM, 8, Ta);
+      L = mix(L, L * Ta + ins * (1.0 - T), inAir);
     }
     gl_FragColor = vec4(L, 1.0 - T);
   }
@@ -216,7 +225,7 @@ export class VolumeClouds {
 
     this.marchU = {
       cloudMap: U.cloudMap, climateMap: U.climateMap, cloudShift: U.cloudShift, cloudTime: U.cloudTime, cover: U.cover,
-      depthMap: { value: null }, heightMap: U.heightMap, radiusM: U.radiusM, noiseVol: { value: vol }, invPVS: { value: new THREE.Matrix4() }, camPos: U.camPos, sunDir: U.sunDir,
+      depthMap: { value: null }, heightMap: U.heightMap, radiusM: U.radiusM, noiseVol: { value: vol }, invPVS: { value: new THREE.Matrix4() }, camPos: U.camPos, sunDir: U.sunDir, inAir: U.inAir,
       rBot: { value: 1 }, rTop: { value: 1.01 }, exag: U.exag, sigmaK: { value: 1 }, noiseScale: { value: 1062 / 52 }, pxRad: { value: 0.001 }, frame: { value: 0 },
       maxSteps: { value: 48 }, lightSteps: { value: 5 },
     };

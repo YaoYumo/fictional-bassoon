@@ -14,6 +14,7 @@ import { unpackSnapshot, terrainField, buildTile, tileIndex, prepareRivers, face
 import { seamlessCloudData } from '../../src/vesper/viewer/planet-view.js';
 import { VESPER_RIVERS, nameRivers } from '../../src/vesper/rivers.js';
 import { Group, PerspectiveCamera } from 'three';
+import { sunTransmittance, skyRadiance } from '../../src/vesper/viewer/atmosphere.js';
 globalThis.addEventListener ??= () => {};
 const { TerrainTiles } = await import('../../src/vesper/viewer/terrain-tiles.js');
 
@@ -143,6 +144,19 @@ console.log('Viewer terrain (design/vesper/viewer/terrain.*, src/vesper/viewer/t
     assert.ok(t.skirt.slice(0, (N + 1) ** 2).every((v) => v === 0) && t.skirt.slice((N + 1) ** 2).every((v) => v > 0));
     for (const i of tileIndex(N)) assert.ok(i < nv);
     near(t.h[0], planet.height(new Vector3(...t.dir.slice(0, 3)).normalize(), t.freq), 0.05, 'corner height');
+  });
+  ok('the sky: blue by day, a red sun and an orange horizon at sunset, a violet twilight', () => {
+    const R = 1062000, o = [0, R + 30, 0], sun = (deg) => [Math.cos(deg * Math.PI / 180), Math.sin(deg * Math.PI / 180), 0];
+    const noon = sunTransmittance(o, sun(80), R), low = sunTransmittance(o, sun(2), R);
+    assert.ok(noon[2] / noon[0] > 0.45, `noon sun ${noon}`);
+    assert.ok(low[2] / low[0] < 0.1 && low[0] > 0.1, `low sun ${low}`);
+    const zen = skyRadiance(o, [0, 1, 0], sun(60), R);
+    assert.ok(zen[2] > zen[1] && zen[1] > zen[0], `noon zenith ${zen}`);
+    const hz = skyRadiance(o, [Math.cos(0.02), Math.sin(0.02), 0], sun(0), R);
+    assert.ok(hz[0] > 1.5 * hz[2], `sunset horizon ${hz}`);
+    const dusk = skyRadiance(o, [0, 1, 0], sun(-4), R);
+    assert.ok(dusk[2] > dusk[1] && dusk[0] > dusk[1], `twilight zenith ${dusk}`);
+    assert.deepEqual(sunTransmittance(o, sun(-10), R), [0, 0, 0]);
   });
   ok('a coarse tile has no lone specks of colour (they alias into dandruff)', () => {
     const N = 64, n1 = N + 1, t = buildTile(field, { face: 0, level: 8, ix: 128, iy: 85, N });

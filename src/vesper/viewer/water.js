@@ -39,19 +39,29 @@ export const WATER_GLSL = /* glsl */`
     vec3 e = eastAt(d), n = cross(d, e);
     return e * c.x + n * c.y;
   }
+  // each train in groups: its height rising and falling over some ten
+  // wavelengths along and across it (slow enough to leave the slope alone)
+  float waveGroup(vec4 K, vec3 p, float i) {
+    vec3 side = cross(K.xyz, waveAnchor);
+    return 1.0 + 0.55 * sin(0.083 * K.w * dot(p, side) + 1.7 * i) * cos(0.061 * K.w * dot(p, K.xyz) + 2.3 * i);
+  }
   // the waves at d: the slope they give the surface (a tangent vector, rise
   // over run) and, into sig2, the mean square slope of all that is too fine
   // for a pixel fpM metres across
-  vec3 seaSlope(vec3 d, float fpM, float amp, out float sig2) {
-    vec3 p = (d - waveAnchor) * radiusM, g = vec3(0.0);
+  // p: the place in metres from the anchor (close by from a finer source
+  // than d, whose single precision holds only some 6 cm on this planet)
+  vec3 seaSlope(vec3 d, vec3 p, float fpM, float amp, out float sig2, out float eta) {
+    vec3 g = vec3(0.0);
     sig2 = 0.0012;                                   // capillary ripples, never resolved
+    eta = 0.0;                                       // the height of what is resolved (m)
     for (int i = 0; i < WAVES; i++) {
-      vec4 K = waveK[i]; float k = K.w, a = waveP[i].y * amp, s = a * k;
+      vec4 K = waveK[i]; float k = K.w, a = waveP[i].y * amp * waveGroup(K, p, float(i)), s = a * k;
       // at least four pixels to a wavelength, else it is only roughness
       float f = 1.0 - smoothstep(0.08, 0.25, fpM * k / 6.2831853);
       float ph = k * dot(K.xyz, p) - waveP[i].x;
       // a little sharper crests than a sine: the Stokes harmonic
       g += K.xyz * (s * f * (cos(ph) + 0.25 * sin(2.0 * ph)));
+      eta += a * f * (sin(ph) - 0.125 * cos(2.0 * ph));
       sig2 += 0.53 * s * s * (1.0 - f);
     }
     return g - d * dot(g, d);
@@ -66,10 +76,10 @@ export const WATER_GLSL = /* glsl */`
   // the slope of such a pattern of ripples L metres across and about 0.1 L
   // high, carried at the flow's own speed; nothing once a pixel outgrows them.
   // Measured from the anchor, so single precision holds a centimetre.
-  vec3 ripples(vec3 d, vec3 flow, float L, float cycle, float fpM) {
+  vec3 ripples(vec3 d, vec3 p, vec3 flow, float L, float cycle, float fpM) {
     float fade = 1.0 - smoothstep(0.12 * L, 0.5 * L, fpM);
     if (fade <= 0.0) return vec3(0.0);
-    vec3 e = eastAt(d), n = cross(d, e), q = (d - waveAnchor) * (radiusM / L), m = flow * (cycle / L);
+    vec3 e = eastAt(d), n = cross(d, e), q = p / L, m = flow * (cycle / L);
     float pL = fpM / L, s = 0.15;
     float c = carried(q, m, cycle, pL), ce = carried(q + e * s, m, cycle, pL), cn = carried(q + n * s, m, cycle, pL);
     return (e * (ce - c) + n * (cn - c)) / s * 0.1 * fade;
@@ -80,6 +90,31 @@ export const WATER_GLSL = /* glsl */`
     float D = exp(-t2 / sig2) / (3.14159265 * sig2 * c2 * c2);
     float F = 0.02 + 0.98 * pow(1.0 - max(dot(h, v), 0.0), 5.0);
     return D * F / (4.0 * max(dot(n, v), 0.08)) * max(dot(n, l), 0.0);
+  }
+`;
+
+// The sea's surface moved by the same trains, for the near ground's vertices
+// (terrain-tiles.js: a vertex or two a metre close by): only the trains long
+// enough for the vertices about (spacing guessed from the distance), and
+// calmed over the last few metres of depth, so the shore stays put.
+export const WAVE_VS_GLSL = /* glsl */`
+  #define WAVES ${WAVES}
+  uniform vec4 waveK[WAVES]; uniform vec2 waveP[WAVES]; uniform vec3 waveAnchor;
+  // each train in groups: its height rising and falling over some ten
+  // wavelengths along and across it (slow enough to leave the slope alone)
+  float waveGroup(vec4 K, vec3 p, float i) {
+    vec3 side = cross(K.xyz, waveAnchor);
+    return 1.0 + 0.55 * sin(0.083 * K.w * dot(p, side) + 1.7 * i) * cos(0.061 * K.w * dot(p, K.xyz) + 2.3 * i);
+  }
+  float seaHeightVS(vec3 d, float depth, float amp, float spacing) {
+    vec3 p = (d - waveAnchor) * radiusM; float eta = 0.0;
+    for (int i = 0; i < WAVES; i++) {
+      vec4 K = waveK[i]; float k = K.w, a = waveP[i].y * amp * waveGroup(K, p, float(i));
+      float f = 1.0 - smoothstep(0.08, 0.2, spacing * k / 6.2831853);
+      float ph = k * dot(K.xyz, p) - waveP[i].x;
+      eta += a * f * (sin(ph) - 0.125 * cos(2.0 * ph));
+    }
+    return eta * smoothstep(0.0, 4.0, -depth);
   }
 `;
 
@@ -98,7 +133,7 @@ export function windSea(anchor, wind, { peak = 55, hs = 1.4, seed = 7 } = {}) {
     const k = TAU / length;
     // a Pierson–Moskowitz-like share of the energy, by the length's ratio to the peak
     const x = length / peak, energy = Math.pow(x, 3.5) * Math.exp(-1.25 * Math.pow(x, 4)) + 0.002;
-    const spread = (rnd() * 2 - 1) * (0.35 + 0.65 * i / WAVES) * 1.1;   // short waves less aligned
+    const spread = (rnd() * 2 - 1) * (0.6 + 0.6 * i / WAVES) * 1.1;   // short waves less aligned
     const dir = wind.clone().multiplyScalar(Math.cos(spread)).addScaledVector(side, Math.sin(spread)).normalize();
     trains.push({ dir, k, omega: Math.sqrt(GRAVITY * k), energy, phase: rnd() * TAU });
     variance += energy;

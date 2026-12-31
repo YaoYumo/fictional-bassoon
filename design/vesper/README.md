@@ -171,6 +171,41 @@ loading screen says why.
     the swirl map. Before this, each texel stood up as a thin tower, a streak top to bottom. The
     noise height is squeezed by sqrt(exag) instead of exag, so towers are not stretched tall.
     The swirl and climate maps are read with smoothed bilinear filtering (Quilez).
+- **Sky, ground underfoot and moving water** (atmosphere.js, ground-detail.js, water.js):
+  - Sky: one small physical model of the air (single scattering, marched with steps closer near
+    the eye; the sunlight's transmittance from Chapman's function) drives the sky from low down,
+    the haze over the far ground and clouds, the sunlight's own colour, and the sky mirrored in
+    the water. Rayleigh with a 40 km scale height and ~2.5× the Earth's column (0.46 bar at
+    0.17 g), so the low sun goes orange and red sooner and deeper than on Earth. A dusty haze makes
+    the glow about the sun. A high absorbing band (60–150 km, ozone-like, taking out greens and
+    yellows) turns the twilight sky violet and indigo over the orange horizon, not Earth-grey.
+    The sunlight on the ground, the clouds (both decks) and the water reddens with it (softened,
+    so the last degrees of the day are not brown). The sky's ambient light goes violet at
+    twilight and is stronger from inside the air. `node tools/vesper/sky-preview.mjs` draws
+    skies for several sun heights from the same model in JS. The test `the sky: …` holds the
+    colours.
+  - Ground underfoot (tiles, below ~1.2 m a pixel), chosen from the place's colour and slope:
+    - gravel (砂砾): pebbles ~0.4 m and cobbles ~1.3 m, thicker on river banks;
+    - rubble (碎石) on steep slopes: angular blocks ~2.2 m, each face tilted its own way;
+    - salt (盐晶) on the bright, warm flats: polygons ~3.5 m with raised ridges, and crystals that
+      glint one by one (ice glitters less);
+    - sand (风沙) in hollows: ripples ~0.6 m and megaripples ~4 m across the zonal wind, gentle
+      upwind and steep downwind; where the wind is strong, pale streamers of blowing sand race
+      over the ground at ~5 m/s.
+    Each fades out before a pixel can alias it. The coordinates are metres in the tangent plane
+    of an origin near the camera, from the view matrix: positions about the planet's centre in
+    single precision hold only ~6–12 cm. The pixel footprint on the tiles comes from the same
+    coordinates. Before this, a few hundred metres up, the longitude and latitude moved less than
+    their last bit per pixel, and the water showed a dotted grid.
+  - Sea: the wave trains now lift the near sea's vertices too (only trains long enough for the
+    vertices there, calmed over the last 4 m of depth). Each train comes in groups, and the long
+    trains spread wider about the wind, so the crests are less like corduroy. Whitecaps sit on
+    the crests where the wind is strong, in patches drifting downwind. From far off they are only
+    a share, a faint whitening of the windy belts. On the tiles, surf lines come in along the
+    depth's contours over the last 6 m, with a wash at the edge.
+  - Rivers close by: deep and dark in the channel, the bed showing toward the banks. Foam streaks
+    are drawn out down the current at its pace, white water where it runs fast, and a lace of
+    foam along the banks.
 - **Clouds against the ground:** the volume's depth pass now draws the near ground's tiles (the
   globe only where there are none, through the same stencil as on screen). Before this, low down
   the clouds were cut by the coarse globe: they showed through near ridges and were sliced flat
@@ -214,6 +249,7 @@ npm run test:vesper                          # chart, body, landmarks, habitats,
 node tools/vesper/probe.js                   # body + landmark heights
 node tools/vesper/preview-planet.js --w 1024 # surface / relief / habitat / globe PNGs -> preview/
 node tools/vesper/preview-flora.js           # flora-<id>.png, -seeds.png, <id>.glb -> preview/
+node tools/vesper/sky-preview.mjs sky.ppm    # skies for several sun heights (the viewer's air model)
 ```
 
 The GLBs are not committed (see `.gitignore`). Regenerate them with `preview-flora.js`.
