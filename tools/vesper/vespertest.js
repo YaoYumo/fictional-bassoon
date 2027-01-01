@@ -300,7 +300,7 @@ if (fs.existsSync(attachFile)) {
     assert.ok(attach.tips.length >= 20, `${attach.tips.length} branch tips`);
     const a = placeLeaves(attach, { seed: 4410, height: 4 }), b = placeLeaves(attach, { seed: 4410, height: 4 });
     assert.deepEqual(a, b, 'same seed, same tree');
-    assert.ok(a.leaves.length >= 80 && a.leaves.length <= 220, `${a.leaves.length} leaves`);
+    assert.ok(a.leaves.length >= 40 && a.leaves.length <= 110, `${a.leaves.length} leaves`);
     let down = 0;
     for (const l of a.leaves) {
       assert.ok(l.p[1] > 0.4 * 4 && l.p[1] < 4.2, `leaf at height ${l.p[1]}`);
@@ -336,8 +336,21 @@ if (fs.existsSync(attachFile)) {
       assert.equal(makeTrunk(shape, { branches: 50 }).tips.length, 50);
       assert.notDeepEqual(makeTrunk(shape, { seed: 77 }).meshes[0].p.slice(0, 300), a.meshes[0].p.slice(0, 300), 'another seed, another trunk');
       assert.ok(makeTrunk(shape, { lod: 1 }).tri < 0.3 * a.tri, 'a light LOD');
+      // with the modelled foot kept, no generated roots, and every branch grows from inside the trunk
+      const f = makeTrunk(shape, { foot: 0.33 });
+      assert.deepEqual(f.meshes.map((m) => m.name), ['Trunk', 'Branches']);
+      const tr = f.meshes[0].p, br = f.meshes[1].p;
+      const ring = (i) => [tr[i * 3] / f.scale, tr[i * 3 + 1] / f.scale, tr[i * 3 + 2] / f.scale];   // tips are in model units
+      let worst = 0;
+      for (const tip of f.tips) {
+        const b = tip.base;                                          // where the branch tube starts
+        let d = 1e9; for (let i = 0; i < tr.length / 3; i += 3) { const q = ring(i); d = Math.min(d, Math.hypot(q[0] - b[0], q[1] - b[1], q[2] - b[2])); }
+        worst = Math.max(worst, d);
+      }
+      assert.ok(worst < 0.06 * shape.height, `branches start ${worst.toFixed(3)} from the trunk surface at most`);
+      assert.ok(br.length > 0);
       // the leaves grow from the generated branches
-      assert.ok(placeLeaves(a.attach, { seed: MODEL_SEED, height: 4 }).leaves.length >= 80);
+      assert.ok(placeLeaves(a.attach, { seed: MODEL_SEED, height: 4 }).leaves.length >= 40);
     });
   }
 } else console.log('  -- 风梳木 assets not in this checkout (design/vesper/flora/windHarp/), skipped');

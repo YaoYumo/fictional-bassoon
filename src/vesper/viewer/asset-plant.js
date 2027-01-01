@@ -91,6 +91,21 @@ async function loadBark(dir) {
   return { shape, bark: { height }, barkMat };
 }
 
+// the modelled trunk below height y: every triangle that reaches under it (shares the buffers)
+function footOf(set, lod, geo, y) {
+  set.foot ??= {};
+  if (set.foot[lod]) return set.foot[lod];
+  const pos = geo.attributes.position, idx = geo.index ? geo.index.array : [...Array(pos.count).keys()], keep = [];
+  for (let t = 0; t < idx.length; t += 3) {
+    const a = idx[t], b = idx[t + 1], c = idx[t + 2];
+    if (Math.min(pos.getY(a), pos.getY(b), pos.getY(c)) < y) keep.push(a, b, c);
+  }
+  const g = new THREE.BufferGeometry();
+  for (const [k, v] of Object.entries(geo.attributes)) g.setAttribute(k, v);
+  g.setIndex(keep);
+  return (set.foot[lod] = g);
+}
+
 function meshFrom(m, mat) {
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.BufferAttribute(m.p, 3));
@@ -112,8 +127,15 @@ export async function buildAssetPlant(species, opts) {
   let attach = set.attach, tri = 0, generated = false;
   if (set.shape && species.asset.trunk && !opts.model) {
     // the trunk generated from the model's measurements, in its bark
-    const tr = species.asset.trunk(set.shape, opts, set.bark);
+    const foot = species.asset.foot ?? 0, fs = Math.min(5.5, Math.max(2.5, opts.height ?? 4)) / set.attach.height;
+    const tr = species.asset.trunk(set.shape, { ...opts, foot }, set.bark);
     for (const m of tr.meshes) { const mesh = meshFrom(m, set.barkMat); group.add(mesh); meshes.push(mesh); }
+    if (foot) {   // the claw roots and the flare as modelled
+      const src = set.trunk[lod] || set.trunk[0], g = footOf(set, lod, src.geometry, foot * set.attach.height);
+      const mesh = new THREE.Mesh(g, src.material); mesh.name = 'Roots'; mesh.scale.setScalar(fs);
+      mesh.castShadow = mesh.receiveShadow = true; mesh.userData.keep = true;
+      group.add(mesh); meshes.push(mesh); tri += triOf(g);
+    }
     attach = tr.attach; tri += tr.tri; generated = true;
   } else {
     const trunkSrc = set.trunk[lod] || set.trunk[0];

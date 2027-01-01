@@ -53,7 +53,7 @@ export function placeLeaves(attach, opts = {}, leafLength = 1.286) {
   const tips = attach.tips;
   if (!tips?.length) return { scale, leaves: [], config };
   // how many: the seed, fuller where the fog is heavier
-  const N = config.fronds ? Math.round(config.fronds) : Math.round(r(90, 125) * (0.75 + 0.45 * wet));
+  const N = config.fronds ? Math.round(config.fronds) : Math.round(r(50, 72) * (0.75 + 0.45 * wet));
   // a tree keeps some tips bare, and some carry a tassel
   const weight = tips.map((_, i) => { const g = fork(seed, 500 + i); return g() < 0.15 ? 0 : pow(g(0.2, 1), 1.5); });
   const total = weight.reduce((a, b) => a + b, 0) || 1;

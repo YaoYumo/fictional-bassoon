@@ -450,7 +450,7 @@ def measure_trunk(P, I, tips, foot_pt):
         sel = (np.abs(along) < 0.008 * H) & (r < 0.1 * H)
         rr = r[sel] if sel.sum() > 8 else np.array([0.02 * H])
         girth.append([round(float(ti), 4), round(float(np.percentile(rr, 50)), 4), round(float(np.percentile(rr, 85)), 4)])
-    girth = np.array(girth)
+    girth = np.array(girth); girth_raw = girth.copy()
     # the slabs catch roots at the foot and limbs at the arch: a robust, smooth profile instead
     med = ndimage.median_filter(girth[:, 1], size=5, mode='nearest')
     top = np.searchsorted(girth[:, 0], 0.78); med[top:] = med[top] * (1 - 0.45 * (girth[top:, 0] - girth[top, 0]) / (1 - girth[top, 0]))
@@ -494,7 +494,7 @@ def measure_trunk(P, I, tips, foot_pt):
         roots.append({'az': round(float(np.arctan2(dz[far], dx[far])), 4), 'reach': round(float(dist.max()), 4),
                       'r0': round(float(np.sqrt(msk.sum() / np.pi) * vs), 4)})
     roots.sort(key=lambda r: r['az'])
-    return {'height': float(H), 'spine': Pc.round(4).tolist(), 'spine_err': round(spine_err, 4), 'girth': girth.tolist(),
+    return {'height': float(H), 'spine': Pc.round(4).tolist(), 'spine_err': round(spine_err, 4), 'girth': girth.round(4).tolist(), 'girth_raw': girth_raw.round(4).tolist(),
             'branches': branches, 'roots': roots}
 
 

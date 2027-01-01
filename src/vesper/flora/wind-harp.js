@@ -10,7 +10,7 @@ import {
   rad, rng, sheet, smooth, sub, twig, unit, mesh, exp,
 } from './kit.js';
 import { ASSET_DIR, placeLeaves, defaults as assetDefaults } from './wind-harp-asset.js';
-import { makeTrunk } from './wind-harp-trunk.js';
+import { makeTrunk, FOOT } from './wind-harp-trunk.js';
 
 export const mats = [['Membrane • lamina', 0.05, 0.38], ['Rope bark', 0, 0.62], ['Claw roots', 0, 0.74], ['Condensation', 0.22, 0.125]];
 
@@ -149,6 +149,6 @@ export const species = {
     { key: 'humidity', zh: '雾量', min: 0, max: 100, note: '雾多叶片更密、更长、更润' },
     { key: 'fronds', zh: '叶片数量', min: 0, max: 200, step: 5, note: '0 = 随种子' },
   ],
-  asset: { dir: ASSET_DIR, place: placeLeaves, trunk: makeTrunk },
+  asset: { dir: ASSET_DIR, place: placeLeaves, trunk: makeTrunk, foot: FOOT },
   make, mats,
 };

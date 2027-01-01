@@ -101,7 +101,12 @@ The first one is 风梳木 (`windHarp`).
     - `--only shape` redoes just this part.
 - `src/vesper/flora/wind-harp-trunk.js` (`makeTrunk`, pure maths) builds the trunk from
   `shape.json`:
-  - the trunk, one tube per branch and one per root, in the bark;
+  - the trunk and one tube per branch, in the bark. Each branch grows out from the spine inside
+    the trunk, so none floats off it;
+  - below a third of the height (`FOOT`, where the flare has closed into one rope), the viewer
+    keeps the **modelled claw roots and flare** unchanged. The generated trunk starts inside them,
+    as thick as their outer strands, and bends only above the join. Without the model (tests) it
+    grows tube roots from the measurements instead;
   - the height map displaces the tube into the twisted strands;
   - **seed 4410 rebuilds the model as measured**, with the same crown branches and the same bend;
   - other seeds move the spine and reuse the branch routes, turned and stretched;
@@ -110,7 +115,7 @@ The first one is 风梳木 (`windHarp`).
   - LOD1 has about a sixth of the triangles.
   The viewer uses it by default. 「用原模型树干」 shows the modelled trunk to compare.
 - `src/vesper/flora/wind-harp-asset.js` (`placeLeaves`, pure maths) hangs the leaves from those
-  paths, at the tips and back along the upper limbs, as a curtain off the arch (90–125 by seed).
+  paths, at the tips and back along the upper limbs, as a curtain off the arch (50–72 by seed, more in fog).
   - Each strip is 34–58 % of the tree long, as in the atlas, and stops short of the ground.
   - They are stretched to hang: longer down than across, and narrower than the modelled blade.
   - They swing downwind (+x), more tightly and further out the stronger the prevailing wind.
