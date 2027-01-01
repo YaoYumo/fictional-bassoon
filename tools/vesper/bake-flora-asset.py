@@ -838,17 +838,10 @@ def bake_stem(src, out, TW=256, TH=512, SS=2, fade=0.15):
 
 
 # ----------------------------------------------------------------------------- fan
-def bake_fan(src, out, TW=1024, TH=512, SS=2, grid=((36, 14), (14, 6)), HC=(33, 17)):
-    """A pleated fan on a stipe (潮扇) -> a card in polar coordinates about the stipe top, where the ribs
-    meet: u across the fan (the angle), v out along a rib (the radius over that rib's length). The
-    high-poly blade is baked onto it as for the leaves (cut-out colour, normal and roughness maps), and
-    the extras describe the open shape so a generator can fold it: the fan's plane (e1 across, e2 up,
-    n = e1 x e2), the angle range, each rib's length, the surface's height off the plane (a grid), and
-    where the modelled ribs lie (u), which is where the folds go. The holdfast and the stipe below the
-    fan are left to the generator."""
-    m = load_mesh(src); P, Nv, UV, I = m['P'], m['N'], m['UV'], m['I']
+def fan_frame(P):
+    """潮扇's frame: the origin at the top of the narrowest stretch of the stipe (above the holdfast),
+    the fan's plane by PCA (n toward +z, e2 up in it, e1 = e2 x n), and which vertices are the fan."""
     H = float(P[:, 1].max())
-    # the origin: the top of the narrowest stretch of the stipe, above the holdfast
     ys = np.linspace(0.04 * H, 0.25 * H, 43); wid = []
     for y in ys:
         sel = np.abs(P[:, 1] - y) < 0.006 * H
@@ -860,6 +853,80 @@ def bake_fan(src, out, TW=1024, TH=512, SS=2, grid=((36, 14), (14, 6)), HC=(33, 
     c_ = q[fan].mean(0); nrm = np.linalg.svd(q[fan] - c_, full_matrices=False)[2][2]
     if nrm[2] < 0: nrm = -nrm                                              # facing +z (the model's front)
     e2 = norm(np.array([0, 1.0, 0]) - nrm * nrm[1]); e1 = np.cross(e2, nrm)    # e1 x e2 = n
+    return O, e1, e2, nrm, fan
+
+
+def bake_foot(src, out, overlap=0.004, lods=(0.45, 0.14), TS=1024):
+    """潮扇's holdfast and the stipe up to the fan's origin, as modelled: the red-brown pad gripping the
+    rock, and the stipe rising out of it. Kept as a mesh (simplified by meshoptimizer), in the fan's
+    frame (x along e1, y along e2, z along n, the origin at the fan's origin), so the generator puts it
+    under each fan with the fan's own transform. The source atlas is kept at TS with everything outside
+    the foot's charts filled from their edges (smaller, and no dark seams)."""
+    import subprocess
+    from PIL import ImageDraw
+    m = load_mesh(src); P, Nv, UV, I = m['P'], m['N'], m['UV'], m['I']
+    H = float(P[:, 1].max())
+    O, e1, e2, nrm, _ = fan_frame(P)
+    # the neck: the stipe's radius at the origin (the fan's closed sleeve starts from a ring this size)
+    R = np.stack([e1, e2, nrm])                                            # rows: model -> fan frame
+    q = (P - O) @ R.T
+    slab = np.abs(q[:, 1]) < 0.01 * H
+    neck = float(np.median(np.hypot(q[slab, 0], q[slab, 2])))
+    # below the origin; near it only the stipe (the fan's own foot starts there, and would show as shards)
+    near = q[:, 1] > -0.04 * H
+    keep = (q[:, 1] < overlap * H) & (~near | (np.hypot(q[:, 0], q[:, 2]) < 1.35 * neck))
+    If = I[keep[I].all(1)]
+    Nf = norm(Nv @ R.T)
+    used = np.unique(If); remap = -np.ones(len(P), np.int64); remap[used] = np.arange(len(used))
+    Pq, Nq, UVq, Iq = q[used], Nf[used], UV[used], remap[If]
+    g = GLBWriter()
+    # textures: the foot's charts, grown, and the rest bled from them
+    mask = Image.new('L', (TS, TS), 0); d = ImageDraw.Draw(mask)
+    for t in UVq[Iq] * TS: d.polygon([tuple(x_) for x_ in t], fill=255)
+    cov = ndimage.binary_dilation(np.asarray(mask) > 0, iterations=3)
+    imgs = {}
+    for slot in ('baseColorTexture', 'normal', 'metallicRoughnessTexture'):
+        arr = np.asarray(tex_image(m, slot).convert('RGB').resize((TS, TS), Image.LANCZOS), np.float32) / 255
+        imgs[slot] = (np.clip(fill_empty(arr, cov), 0, 1) * 255 + 0.5).astype(np.uint8)
+    tb = g.image(enc_jpg(imgs['baseColorTexture'], 92), 'image/jpeg', 'foot_basecolor')
+    tn = g.image(enc_jpg(imgs['normal'], 94), 'image/jpeg', 'foot_normal')
+    tr = g.image(enc_jpg(imgs['metallicRoughnessTexture'], 92), 'image/jpeg', 'foot_mr')
+    pbr = (m['material'] or {}).get('pbrMetallicRoughness', {})
+    mat = g.material({'name': 'foot', 'doubleSided': False,
+                      'pbrMetallicRoughness': {'baseColorTexture': {'index': tb}, 'metallicRoughnessTexture': {'index': tr},
+                                               'metallicFactor': pbr.get('metallicFactor', 1.0), 'roughnessFactor': pbr.get('roughnessFactor', 1.0)},
+                      'normalTexture': {'index': tn}})
+    tris = []
+    for lod, ratio in enumerate(lods):
+        req = json.dumps({'P': Pq.astype(np.float32).ravel().tolist(), 'I': Iq.ravel().tolist(), 'ratio': ratio, 'error': 0.05})
+        res = json.loads(subprocess.run(['node', str(pathlib.Path(__file__).parent / 'meshopt-simplify.mjs')], input=req,
+                                        capture_output=True, text=True, check=True, cwd=ROOT).stdout)
+        I2 = np.array(res['I'], np.int64).reshape(-1, 3)
+        u2 = np.unique(I2); rm_ = -np.ones(len(Pq), np.int64); rm_[u2] = np.arange(len(u2))
+        g.mesh(f'foot_LOD{lod}', Pq[u2], Nq[u2], UVq[u2], rm_[I2], mat)
+        tris.append(len(I2))
+    lo, hi = Pq.min(0), Pq.max(0)
+    g.write(out, extras={
+        'kind': 'vesper-foot', 'source_tris': int(len(If)), 'lod_tris': tris, 'neck': round(neck, 5),
+        'min': lo.round(5).tolist(), 'max': hi.round(5).tolist(),
+        'frame': 'the fan\'s (fan.glb extras): x along e1, y along e2, z along n, origin at the fan\'s origin; model units',
+        'mesh': 'foot_LOD*: the holdfast and the stipe up to the fan\'s origin'})
+    print(f'foot: {len(If)} tris -> LOD0 {tris[0]}, LOD1 {tris[1]}; neck {neck:.4f}; y {lo[1]:.3f}..{hi[1]:.3f}; '
+          f'footprint {hi[0] - lo[0]:.3f} x {hi[2] - lo[2]:.3f}; {out.stat().st_size / 1e6:.2f} MB')
+
+
+def bake_fan(src, out, TW=1024, TH=512, SS=2, grid=((36, 14), (14, 6)), HC=(33, 17)):
+    """A pleated fan on a stipe (潮扇) -> a card in polar coordinates about the stipe top, where the ribs
+    meet: u across the fan (the angle), v out along a rib (the radius over that rib's length). The
+    high-poly blade is baked onto it as for the leaves (cut-out colour, normal and roughness maps), and
+    the extras describe the open shape so a generator can fold it: the fan's plane (e1 across, e2 up,
+    n = e1 x e2), the angle range, each rib's length, the surface's height off the plane (a grid), and
+    where the modelled ribs lie (u), which is where the folds go. The holdfast and the stipe below the
+    fan are left to the generator."""
+    m = load_mesh(src); P, Nv, UV, I = m['P'], m['N'], m['UV'], m['I']
+    H = float(P[:, 1].max())
+    O, e1, e2, nrm, fan = fan_frame(P)
+    q = P - O
     x, y, h = q @ e1, q @ e2, q @ nrm
     a = np.arctan2(x, y); r = np.hypot(x, y)
     far = fan & (r > 0.25 * r[fan].max())
@@ -1006,8 +1073,8 @@ PLANTS = {
     # 盐窗囊: one pod, instanced by the generator (the taproot, crust and shed leaves stay generated)
     'saltWindow': {'pod': {}},
     # 霜绒毯: one spoon leaf (instanced in the rosettes) and a stolon segment (the texture of the generated runners)
-    # 潮扇: the fan, which the generator folds (the holdfast and the stipe stay generated)
-    'tidalVane': {'fan': {}},
+    # 潮扇: the fan, which the generator folds, and the modelled holdfast and stipe under it
+    'tidalVane': {'fan': {}, 'foot': {}},
     'frostWeave': {'leaf': {'curve': 'plane', 'base_end': '-x', 'TW': 512, 'TH': 1024, 'rows': (10, 4), 'cols': (6, 3)}, 'stem': {}},
 }
 
@@ -1016,7 +1083,7 @@ if __name__ == '__main__':
     ap = argparse.ArgumentParser()
     ap.add_argument('id')
     ap.add_argument('--out', default=None)
-    ap.add_argument('--only', choices=['leaf', 'trunk', 'shape', 'pod', 'stem', 'fan'], default=None)
+    ap.add_argument('--only', choices=['leaf', 'trunk', 'shape', 'pod', 'stem', 'fan', 'foot'], default=None)
     a = ap.parse_args()
     src = ROOT / 'design/vesper/flora-src' / a.id
     out = pathlib.Path(a.out) if a.out else ROOT / 'design/vesper/flora' / a.id
@@ -1028,3 +1095,4 @@ if __name__ == '__main__':
     if 'pod' in plan and a.only in (None, 'pod'): bake_pod(src / 'pod.glb', out / 'pod.glb', **plan['pod'])
     if 'stem' in plan and a.only in (None, 'stem'): bake_stem(src / 'stem.glb', out / 'stem.glb', **plan['stem'])
     if 'fan' in plan and a.only in (None, 'fan'): bake_fan(src / 'fan.glb', out / 'fan.glb', **plan['fan'])
+    if 'foot' in plan and a.only in (None, 'foot'): bake_foot(src / 'fan.glb', out / 'foot.glb', **plan['foot'])

@@ -17,13 +17,16 @@ export function make(opts = {}) {
   const target = clip(config.height, 12, 22);
   const hold = mesh('Holdfast', 1), drops = mesh('WaterFilm', 3), fans = [];
   // the hand-made fan (design/vesper/flora/tidalVane/fan.glb, baked in polar coordinates about the stipe
-  // top): the generator folds it; the holdfast and the stipe stay generated
+  // top): the generator folds it
   const F = config.parts && config.parts.fan && config.parts.fan.kind === 'vesper-fan' ? config.parts.fan : null;
+  // the modelled holdfast and stipe (foot.glb: in the fan's frame, origin at the fan's origin), one under each fan
+  const FT = F && config.parts.foot && config.parts.foot.kind === 'vesper-foot' ? config.parts.foot : null;
+  const feet = [];
 
   // ---- the holdfast: a flattened, lobed pad gripping the rock
-  sphere(hold, [0, 0.35, 0], [3.4, 0.75, 3.0], lod ? 12 : 26, lod ? 5 : 10, HOLD, 0.34, r(0, TAU));
+  if (!FT) sphere(hold, [0, 0.35, 0], [3.4, 0.75, 3.0], lod ? 12 : 26, lod ? 5 : 10, HOLD, 0.34, r(0, TAU));
   const lobes = lod ? 5 : 11;
-  for (let i = 0; i < lobes; i++) {
+  for (let i = 0; i < (FT ? 0 : lobes); i++) {
     const a = i / lobes * TAU + r(-0.25, 0.25), d = r(2.4, 3.6), s = r(0.7, 1.25);
     sphere(hold, add(mul([C(a), 0, S(a)], d), [0, 0.18, 0]), [1.2 * s, 0.35 * s, 0.95 * s], lod ? 7 : 12, lod ? 3 : 6, mul(HOLD, r(0.8, 1.2)), 0.3, a);
   }
@@ -37,12 +40,17 @@ export function make(opts = {}) {
     if (F) {
       // the modelled fan on a generated stipe. A fan after the first must not cut through one already
       // there: turned and moved round the holdfast, a few times; else left out.
-      const R0 = 14.5 * scale * g(0.9, 1.1), stipe = R0 * 0.12, rb = 0.3 * scale, mirror = f > 0 && g() < 0.5;
+      const R0 = 14.5 * scale * g(0.9, 1.1), mirror = f > 0 && g() < 0.5;
+      // with the modelled foot: the fan's origin as high over the ground as the model's (its pad a
+      // little sunk), and the fan's sleeve starting from the modelled neck
+      const kf = R0 / Math.max(...F.rib_len), lift = FT ? -FT.min[1] * kf * 0.96 : 0;
+      const stipe = FT ? lift : R0 * 0.12, rb = FT ? FT.neck * kf : 0.3 * scale;
       const yaw0 = main ? g(-0.3, 0.3) : g(0, TAU), off0 = g(-1.5, 1.5), dz0 = g(-1, 1);
       let done = null;
       for (let t = 0; t < (main ? 1 : 10) && !done; t++) {
         const yaw = yaw0 + t * 0.63, X = [C(yaw), 0, S(yaw)], Z = [-S(yaw), 0, C(yaw)];
-        const base = main ? [0, 0.6, 0] : add(mul(X, off0 * (1 + 0.15 * t)), [0, 0.5, dz0 * (1 + 0.15 * t)]);
+        const base = FT ? (main ? [0, 0, 0] : add(mul(X, off0 * (1 + 0.15 * t)), [0, 0, dz0 * (1 + 0.15 * t)]))
+          : main ? [0, 0.6, 0] : add(mul(X, off0 * (1 + 0.15 * t)), [0, 0.5, dz0 * (1 + 0.15 * t)]);
         // tested open and as it is now, so the count does not change with the tide
         const O = add(base, [0, stipe, 0]), fanP = modelFan(F, O, X, Z, R0, open, mirror, rb), fanO = modelFan(F, O, X, Z, R0, 1, mirror, rb);
         const proxy = (fp) => { const pts = []; for (let j = 0; j <= 6; j++) for (let i = 0; i <= 10; i++) pts.push(fp(i / 10, 0.1 + 0.9 * j / 6)); return gridTris(pts, 11, 7); };
@@ -55,9 +63,10 @@ export function make(opts = {}) {
       for (let i = 0; i <= 16; i++) for (let j = 1; j <= 4; j++) { const y = openP(i / 16, j / 4)[1], y2 = fanP(i / 16, j / 4)[1]; openTop = max(openTop, y); nowTop = max(nowTop, y2); }
       // the stipe: in the fan's own material (the texture where its ribs meet), red-brown from the
       // holdfast, running without a break into the fan's foot
+      if (FT) feet.push({ X, Z, O, kf });     // the modelled stipe and holdfast (placed after finish, in metres)
       const st = mesh('Stipe_' + (f + 1), 0); st.part = 'fan'; st.tex = 2;
       const s0 = st.p.length / 3, sides = lod ? 5 : 9;
-      twig(st, [base, add(base, [0, stipe * 0.5, 0.1 * scale]), O], 0, sides, HOLD, (t) => (0.62 - 0.32 * t) * scale, (t) => lerp3([1.7, 0.75, 0.5], [1, 1, 1], smooth(0.2, 1, t)));
+      if (!FT) twig(st, [base, add(base, [0, stipe * 0.5, 0.1 * scale]), O], 0, sides, HOLD, (t) => (0.62 - 0.32 * t) * scale, (t) => lerp3([1.7, 0.75, 0.5], [1, 1, 1], smooth(0.2, 1, t)));
       for (let k = s0; k < st.p.length / 3; k++) st.uv[2 * k + 1] = 0.01 + 0.05 * (Math.floor((k - s0) / (sides + 1)) / 2);
       fans.push(st);
       // one textured sheet, u across and v out along the ribs (the double-sided card material); the
@@ -129,7 +138,21 @@ export function make(opts = {}) {
   }
   // with the modelled fan the size is set by the open form (closing it lowers the plant, as in the atlas)
   const fit = F && openTop > 0 ? target * min(1, nowTop / openTop) : target;
-  return finish([...fans, hold, drops], fit, { N: count, config });
+  const res = finish([...fans, hold, drops], fit, { N: count, config });
+  if (FT && feet.length) {
+    // foot.glb's x, y, z (the fan's e1, e2, n) -> the fan's X, up, Z, at the fan's origin; cm -> m
+    const k = res.scale, b = res.bounds;
+    res.inst = feet.map(({ X, Z, O, kf }) => {
+      const s = kf * k;
+      for (const cx of [FT.min[0], FT.max[0]]) for (const cy of [FT.min[1], FT.max[1]]) for (const cz of [FT.min[2], FT.max[2]]) {
+        const w = [0, 1, 2].map((r) => (O[r] + X[r] * cx * kf + Y[r] * cy * kf + Z[r] * cz * kf) * k);
+        for (let r = 0; r < 3; r++) { b[r] = min(b[r], w[r]); b[r + 3] = max(b[r + 3], w[r]); }
+      }
+      return { part: 'foot', m: [X[0] * s, X[1] * s, X[2] * s, 0, Y[0] * s, Y[1] * s, Y[2] * s, 0, Z[0] * s, Z[1] * s, Z[2] * s, 0, O[0] * k, O[1] * k, O[2] * k, 1], c: 1 };
+    });
+    b[1] = max(b[1], 0);
+  }
+  return res;
 }
 
 // The modelled fan, folded. Open (1) it is as modelled: the ribs fanned out in its plane at their own
@@ -185,8 +208,9 @@ export const species = {
   defaults: { seed: 6120, open: 1, height: 17, fans: 0, dew: true, lod: 0 },
   seeds: [6120, 48, 731, 2900, 11, 4096],
   view: { yaw: -0.25, pitch: 0.18 },
-  // the hand-made fan (tools/vesper/bake-flora-asset.py tidalVane); the holdfast, stipe and folding are generated
-  parts: { dir: 'design/vesper/flora/tidalVane/', files: { fan: 'fan.glb' } },
+  // the hand-made fan (folded by the generator) and the modelled holdfast and stipe under it
+  // (tools/vesper/bake-flora-asset.py tidalVane); the folding, dew and extra fans' places are generated
+  parts: { dir: 'design/vesper/flora/tidalVane/', files: { fan: 'fan.glb', foot: 'foot.glb' } },
   params: [
     { key: 'open', zh: '浸没 / 展开', min: 0, max: 1, step: 0.05, note: '退潮 · 合拢 / 涨潮 · 展开' },
     { key: 'height', zh: '株高 (cm)', min: 12, max: 22, step: 0.5 },

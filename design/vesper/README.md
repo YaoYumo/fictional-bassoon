@@ -160,9 +160,14 @@ The first one is 风梳木 (`windHarp`).
       the traced ribs deeply enough to take up its width;
     - in between, the two blend and the pleats deepen.
 
-    The size is the open form's, so closed it stands lower. The holdfast and dew stay generated. The
-    stipe is its own mesh (`Stipe_n`) textured from the fan's foot, and the fan's rays start from a
-    ring the stipe's size (not a point). Right at the foot the fan is always the closed sleeve round
+    The size is the open form's, so closed it stands lower. The dew stays generated.
+    **The holdfast and stipe are the model's** (`tidalVane/foot.glb`, 1646 / 512 triangles): the
+    red-brown pad and the stipe up to the fan's origin, cut from the same upload. Near the origin only
+    the stipe is kept, not the shards of the fan's own foot. It is stored in the fan's frame (x along
+    e1, y along e2, z along n; `bake_foot`, which shares `fan_frame` with `bake_fan`), so one copy goes
+    under each fan with that fan's own transform, the pad a little sunk into the ground. The extras
+    give the neck's radius, and the fan's rays start from a ring that size (not a point).
+    Without foot.glb, the generated holdfast and `Stipe_n` come back. Right at the foot the fan is always the closed sleeve round
     the stipe's top, opening out above it, so there is no break at the joint at any tide. The bake
     keeps the card solid below 10% of its height (the modelled foot narrows to nothing there).
   - **风梳木 leaf forms** (风梳木叶片.png): a tree carries one form. 叶片形态 (`form`): 0 picks it
@@ -203,20 +208,28 @@ Not plants, so not generated: the uploads are baked once and shown as they are. 
 toggles) and `flora.show(id)` hands them to their own `build`.
 
 - **石块** (`ground/rocks/rocks.glb`): the 21 stones of the scan, each its own mesh
-  (`rockNN_LOD0` / `_LOD1`, about 72k / 21k triangles in all), foot on y = 0 and centred, one
+  (`rockNN_LOD0` / `_LOD1`, about 87k / 27k triangles in all, 6 MB), foot on y = 0 and centred, one
   shared 2K basecolor + normal. By default a seeded scatter of 28 (12 of the shapes, the bigger ones
   rarer, half sunk, nestled, none through another); 陈列全部 21 块 lays them all out in rows.
   The bake cleans the tripo scan, which has inward faces, inner sheets and pinholes:
   1. `clean_scan`: a voxel inside/outside test turns inward faces round and drops inner sheets;
   2. `weld` (a KD-tree, 1e-5) joins the split vertices;
-  3. `fill_holes`: boundary loops (figure-eights split) are fanned shut with new vertices carrying
-     one uv from the face beside them;
+  3. `fill_holes`: small boundary loops (up to 12 edges; figure-eights split) are fanned shut with
+     new vertices carrying one uv from the face beside them. A fan across a big hole would cut
+     straight through the stone's curve;
   4. all normals become the smooth welded ones, pointing out;
-  5. LOD1 is simplified by meshoptimizer (`tools/vesper/meshopt-simplify.mjs`; quadric
+  5. `patch_holes`: the rest of the holes have rims that run through non-manifold tangles, so no walk
+     closes them. Instead the stone's closed skin is rebuilt from voxels (closed by 3 voxels, filled,
+     opened back, then marching cubes). Of it, only the triangles near an open edge of the scan and
+     more than 1.1 voxel off it are kept (the rebuilt skin stands about 0.7 voxel proud everywhere):
+     these are lids over the holes, taking the nearest texel and the outward normal;
+  6. where the skin folds back on itself, the smooth normal turns against some faces (dark wedges).
+     Those corners get their own vertex with the face's normal;
+  7. LOD1 is simplified by meshoptimizer (`tools/vesper/meshopt-simplify.mjs`; quadric
      decimation tore holes);
-  6. the textures' UV gutters are bled so that no chart edge samples black.
+  8. the textures' UV gutters are bled so that no chart edge samples black.
 
-  A few pinholes are left that no loop closes. The rock material (`scanSkin`) is double-sided and
+  For any slit still left, the rock material (`scanSkin`) is double-sided and
   keeps the outward normal on back faces, lifting them to a stone tone, so those show as rock, not
   as dark flecks.
 - **叠甲兽** (`fauna/shellback/shellback.glb`): the skinned eight-legged walker (36 joints), 0.98 m,

@@ -516,6 +516,7 @@ if (fs.existsSync(rocksFile) && fs.existsSync(shellFile)) {
 }
 
 const tvFan = new URL('../../design/vesper/flora/tidalVane/fan.glb', import.meta.url);
+const tvFoot = new URL('../../design/vesper/flora/tidalVane/foot.glb', import.meta.url);
 if (fs.existsSync(tvFan)) {
   ok('潮扇 with the hand-made fan: open as modelled, folded into a pointed spindle along its ribs when the tide is out', () => {
     const fan = glbExtras(tvFan);
@@ -544,6 +545,24 @@ if (fs.existsSync(tvFan)) {
     for (const seed of [48, 731, 2900]) {
       const counts = [1, 0.5, 0].map((o) => make({ seed, fans: 3, open: o }).M.filter((m) => m.name.startsWith('Fan')).length);
       assert.ok(counts.every((c) => c === counts[0]), `${seed}: ${counts}`);
+    }
+    // with the modelled holdfast and stipe (foot.glb): one under each fan, in place of the generated ones;
+    // its top (the stipe at the fan's origin) meets the fan's foot, its pad on the ground
+    const foot = glbExtras(tvFoot);
+    assert.equal(foot.kind, 'vesper-foot'); assert.ok(foot.neck > 0 && foot.min[1] < 0 && foot.lod_tris[1] < foot.lod_tris[0]);
+    for (const seed of [6120, 48, 731]) for (const o of [1, 0]) {
+      const q = makePlant('tidalVane', { parts: { fan, foot }, seed, fans: seed === 731 ? 3 : 0, open: o });
+      const nf = q.M.filter((m) => m.name.startsWith('Fan_')).length;
+      assert.ok(!q.M.some((m) => m.name === 'Holdfast' || m.name.startsWith('Stipe_')), 'no generated holdfast or stipe');
+      assert.equal(q.inst.filter((it) => it.part === 'foot').length, nf, `${seed}: a foot under each fan`);
+      assert.ok(q.bounds[1] >= 0 && q.bounds[1] < 1e-6);
+      const f1 = q.M.find((m) => m.name === 'Fan_1'), m = q.inst[0].m;
+      const neckTop = [m[12] + m[4] * foot.max[1], m[13] + m[5] * foot.max[1], m[14] + m[6] * foot.max[1]];
+      // the fan's foot is a ring the neck's size round the stipe's top
+      let gap = 1e9; for (let i = 0; i < f1.p.length; i += 3) gap = Math.min(gap, Math.abs(Math.hypot(f1.p[i] - neckTop[0], f1.p[i + 1] - neckTop[1], f1.p[i + 2] - neckTop[2]) - foot.neck * Math.hypot(m[0], m[1], m[2])));
+      assert.ok(gap < 0.0015, `${seed}/${o}: the fan's foot ${(gap * 1000).toFixed(1)} mm off the stipe top`);
+      const padLow = m[13] + m[5] * foot.min[1];
+      assert.ok(padLow < 0 && padLow > -0.004, `${seed}/${o}: the pad ${(padLow * 1000).toFixed(1)} mm into the ground`);
     }
     // the plain generator still works, with its own slider
     assert.ok(makePlant('tidalVane', { open: 0 }).tri > 0);

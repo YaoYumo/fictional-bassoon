@@ -106,6 +106,75 @@ def fill_holes(P, UV, I, w, max_loop=200):
     return np.vstack([P, newP]), np.vstack([UV, newUV]), np.vstack([I, newI]), loops
 
 
+def patch_holes(P, N, UV, I, w, res=160, close=3):
+    """The holes fill_holes cannot walk (their rims run through non-manifold tangles): the stone's
+    closed surface is rebuilt from voxels (the skin sampled, closed by `close` voxels so holes up to
+    about twice that seal, filled, opened back) with marching cubes, and of it only the triangles near
+    an open edge of the scan and off its surface are kept: the lids over the holes. Their vertices take
+    the texel of the nearest point of the scan, and the outward normal."""
+    from scipy import ndimage
+    from scipy.spatial import cKDTree
+    from skimage.measure import marching_cubes
+    lo, hi = P.min(0), P.max(0); vox = (hi - lo).max() / res; pad = close + 3
+    dims = np.ceil((hi - lo) / vox).astype(int) + 2 * pad
+    A, B, C = P[I[:, 0]], P[I[:, 1]], P[I[:, 2]]
+    area = 0.5 * np.linalg.norm(np.cross(B - A, C - A), axis=1)
+    k = np.clip(np.ceil(area / (0.1 * vox * vox)), 3, 800).astype(int)
+    t = np.repeat(np.arange(len(I)), k); rng = np.random.default_rng(2)
+    r1, r2 = np.sqrt(rng.random(len(t))), rng.random(len(t))
+    b0, b1, b2 = 1 - r1, r1 * (1 - r2), r1 * r2
+    S = A[t] * b0[:, None] + B[t] * b1[:, None] + C[t] * b2[:, None]
+    SU = UV[I[t, 0]] * b0[:, None] + UV[I[t, 1]] * b1[:, None] + UV[I[t, 2]] * b2[:, None]
+    ijk = np.floor((S - lo) / vox).astype(int) + pad
+    shell = np.zeros(dims, bool); shell[ijk[:, 0], ijk[:, 1], ijk[:, 2]] = True
+    solid = ndimage.binary_fill_holes(ndimage.binary_dilation(shell, iterations=close))
+    solid = ndimage.binary_erosion(solid, iterations=close) | shell
+    field = ndimage.gaussian_filter(solid.astype(np.float32), 0.8)
+    V, F, Nm, _ = marching_cubes(field, 0.5)
+    V = lo + (V - pad + 0.5) * vox
+    # the scan's open edges (welded)
+    Iw = w[I]; E = np.sort(np.concatenate([Iw[:, [0, 1]], Iw[:, [1, 2]], Iw[:, [2, 0]]]), 1)
+    u_, c_ = np.unique(E, axis=0, return_counts=True); bd = u_[c_ == 1]
+    if not len(bd): return P, N, UV, I, 0
+    ep = np.concatenate([P[bd[:, 0]] * (1 - f) + P[bd[:, 1]] * f for f in (0, 0.25, 0.5, 0.75)])
+    cen = V[F].mean(1)
+    near_edge = cKDTree(ep).query(cen)[0] < 2.5 * vox
+    d, j = cKDTree(S).query(cen)
+    keep = near_edge & (d > 1.1 * vox)              # the rebuilt skin stands ~0.7 voxel proud of the scan everywhere
+    # grow by one ring so the lids reach the rims
+    Fk = F[keep]
+    if not len(Fk): return P, N, UV, I, 0
+    vk = np.zeros(len(V), bool); vk[Fk.ravel()] = True
+    keep |= near_edge & vk[F].any(1); Fk = F[keep]
+    # outward: away from the solid (the field falls outward)
+    gi = np.clip(np.round((cen[keep] - lo) / vox + pad - 0.5).astype(int), 1, np.array(dims) - 2)
+    gx = np.stack([field[gi[:, 0] + 1, gi[:, 1], gi[:, 2]] - field[gi[:, 0] - 1, gi[:, 1], gi[:, 2]],
+                   field[gi[:, 0], gi[:, 1] + 1, gi[:, 2]] - field[gi[:, 0], gi[:, 1] - 1, gi[:, 2]],
+                   field[gi[:, 0], gi[:, 1], gi[:, 2] + 1] - field[gi[:, 0], gi[:, 1], gi[:, 2] - 1]], 1)
+    fn = np.cross(V[Fk[:, 1]] - V[Fk[:, 0]], V[Fk[:, 2]] - V[Fk[:, 0]])
+    flip = (fn * -gx).sum(1) < 0
+    Fk = Fk.copy(); Fk[flip] = Fk[flip][:, [0, 2, 1]]
+    fn = norm(np.cross(V[Fk[:, 1]] - V[Fk[:, 0]], V[Fk[:, 2]] - V[Fk[:, 0]]))
+    # per-vertex outward normals of the lids (smooth across them)
+    vn = np.zeros((len(V), 3))
+    for q in range(3): np.add.at(vn, Fk[:, q], fn)
+    vn = norm(vn)
+    # shared vertices (so LOD1 can simplify the lids), each with the texel nearest it; a triangle whose
+    # corners fall in different charts gets its own three, all at the texel nearest its middle
+    tree = cKDTree(S)
+    used = np.unique(Fk); rv = -np.ones(len(V), np.int64); rv[used] = np.arange(len(used))
+    vuv = SU[tree.query(V[used])[1]]; F2 = rv[Fk]
+    split = np.ptp(vuv[F2], axis=1).max(1) > 0.02
+    cuv = SU[tree.query(V[Fk[split]].mean(1))[1]]
+    nP = [V[used]]; nN = [vn[used]]; nUV = [vuv]
+    if split.any():
+        base = len(used); ns = int(split.sum())
+        nP.append(V[Fk[split]].reshape(-1, 3)); nN.append(vn[Fk[split]].reshape(-1, 3)); nUV.append(np.repeat(cuv, 3, 0))
+        F2 = F2.copy(); F2[split] = base + np.arange(3 * ns).reshape(-1, 3)
+    nP, nN, nUV = np.vstack(nP), np.vstack(nN), np.vstack(nUV)
+    return np.vstack([P, nP]), np.vstack([N, nN]), np.vstack([UV, nUV]), np.vstack([I, len(P) + F2]), int(len(Fk))
+
+
 def clean_scan(P, I, res=224):
     """The scan's stray triangles: sheets inside the stone poking through its skin, and faces turned
     inward (both show as dark flecks, and let light through the shadow). The surface is voxelised
@@ -201,7 +270,8 @@ def bake_rocks(src, out):
         # triangles are wound the way the surface faces.
         I, nflip, ndrop = clean_scan(P, I)
         w = weld(P)
-        P, UV, I, nhole = fill_holes(P, UV, I, w); N = np.vstack([N, np.zeros((len(P) - len(N), 3))]); w = weld(P)
+        # only the small holes: a fan across a big one cuts the stone's curve (patch_holes lids those)
+        P, UV, I, nhole = fill_holes(P, UV, I, w, max_loop=12); N = np.vstack([N, np.zeros((len(P) - len(N), 3))]); w = weld(P)
         fn = np.cross(P[I[:, 1]] - P[I[:, 0]], P[I[:, 2]] - P[I[:, 0]])
         acc = np.zeros((w.max() + 1, 3))
         for k in range(3): np.add.at(acc, w[I[:, k]], fn)
@@ -211,13 +281,22 @@ def bake_rocks(src, out):
         N = Sm
         back = (fn * Sm[I].sum(1)).sum(1) < 0
         I = I.copy(); I[back] = I[back][:, [0, 2, 1]]; nh = int(bad.sum()) + int(back.sum())
+        P, N, UV, I, nlid = patch_holes(P, N, UV, I, w)
+        # where the skin folds back on itself the smooth normal at the shared vertices turns against some
+        # of its faces (dark wedges): those corners get their own vertex with the face's normal
+        fn = norm(np.cross(P[I[:, 1]] - P[I[:, 0]], P[I[:, 2]] - P[I[:, 0]]))
+        bad = (N[I] * fn[:, None, :]).sum(2) < 0.45
+        fi, ci = np.nonzero(bad); nfold = len(fi)
+        if nfold:
+            v = I[fi, ci]; I = I.copy(); I[fi, ci] = len(P) + np.arange(nfold)
+            P = np.vstack([P, P[v]]); UV = np.vstack([UV, UV[v]]); N = np.vstack([N, fn[fi]])
         i = len(stones)
         g.mesh(f'rock{i:02d}_LOD0', P, N, UV, I, m)
         ratio = 0.25 if len(I) > 1500 else 0.5
         P1, N1, UV1, I1 = decimate(P, N, UV, I, ratio)
         g.mesh(f'rock{i:02d}_LOD1', P1, N1, UV1, I1, m)
         stones.append({'name': f'rock{i:02d}', 'source': node.get('name'), 'size': (hi - lo).round(4).tolist(), 'tris': [int(len(I)), int(len(I1))]})
-        print(f'  rock{i:02d} ({node.get("name")}): {(hi - lo).round(3)} m, {nflip} inward faces turned, {ndrop} inner faces dropped, {nhole} holes closed, {nh} normals were turned in, all smoothed, {len(I)} -> {len(I1)} tris')
+        print(f'  rock{i:02d} ({node.get("name")}): {(hi - lo).round(3)} m, {nflip} inward faces turned, {ndrop} inner faces dropped, {nhole} holes closed, {nlid} lid triangles, {nfold} folded corners split, {nh} normals were turned in, all smoothed, {len(I)} -> {len(I1)} tris')
     # biggest first
     g.write(out, extras={'kind': 'vesper-rocks', 'stones': stones, 'units': 'm', 'foot': 'y = 0, centred on x/z'})
     print(f'rocks: {len(stones)} stones, {sum(s["tris"][0] for s in stones)} / {sum(s["tris"][1] for s in stones)} tris, {Path(out).stat().st_size / 1e6:.2f} MB')
