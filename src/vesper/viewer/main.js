@@ -9,6 +9,7 @@ import { PlanetView, TINTS } from './planet-view.js';
 import { FloraView } from './flora-view.js';
 import { VolumeClouds } from './volume-clouds.js';
 import { TerrainTiles } from './terrain-tiles.js';
+import { DischargeArcs } from './discharge-arcs.js';
 import { FLORA } from '../flora/index.js';
 import { nameRivers } from '../rivers.js';
 
@@ -53,13 +54,16 @@ try {
   tiles.material = planet.tileMaterial;
   await tiles.load();
 } catch (e) { window.vesperFail?.(e.stack || e.message || e); throw e; }
+// 盐闪 in the air over the salt flat at night (?arcs=demo: one after another, for a look)
+const arcs = new DischargeArcs(planet, tiles, { centre: planet.uniforms.saltCentre.value, radius: 0.2, demo: params.get('arcs') === 'demo', hold: params.get('arcs') === 'hold' });
+if (params.get('arcs') === '0') arcs.enabled = false;
 // the camera may come down to a few tens of metres over the ground under it
 orbit.minAlt = 25 / planet.meta.radius;
 orbit.surface = () => planet.ground ?? 1;
 $('loading-text').textContent = '生成云体噪声…';
 await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
 const vol = new VolumeClouds(renderer, planet);
-window.vesper = { planet, vol, tiles, orbit, THREE };   // for poking at from the console
+window.vesper = { planet, vol, tiles, orbit, arcs, THREE };   // for poking at from the console
 $('loading-text').textContent = '编译着色器…';
 const meta = planet.meta;
 $('facts').textContent = [
@@ -137,6 +141,9 @@ bind('opt-range', (el) => {
   const km = Number(el.value); tiles.range = km > 0 ? km * 1000 : Infinity;
   $('range-note').textContent = km > 0 ? `${km} km 外的地面网格迅速变粗（那里有大气雾）。省得不多（10 km 也只少约 6% 的瓦片，因为瓦片几乎都在脚下），真正省显卡的是上面的「地面网格」。` : '一直细到地平线（和 40 km 只差 1–2% 的瓦片）。';
 });
+// how far one sees over the ground and the sea (atmosphere.js: the low haze)
+if (params.get('vis')) { const sel = $('opt-vis'), v = params.get('vis'); if (![...sel.options].some((o) => o.value === v)) sel.add(new Option(`${v} km`, v)); sel.value = v; }
+bind('opt-vis', (el) => { U.hazeB.value = 3.912 / (Number(el.value) * 1000); });
 if (params.get('exag')) $('opt-exag').value = params.get('exag');
 bind('opt-exag', (el) => { planet.setExag(Number(el.value)); $('v-exag').textContent = `×${el.value}`; });
 bind('opt-cover', (el) => { U.cover.value = Number(el.value); $('v-cover').textContent = `${Math.round(el.value * 100)}%`; });
@@ -344,6 +351,7 @@ renderer.setAnimationLoop(() => {
     planet.update(dt, { spinRate: $('opt-spin').checked ? Math.PI * 2 / 90 : 0, cloudRate: 0.0005 });
     groundUnder();
     tiles.update(planet.camera, planet.uniforms.exag.value, renderer.getDrawingBufferSize(size).y);
+    arcs.update(dt);
     renderer.shadowMap.enabled = false;
     // the flat deck hands over to the volume as the camera comes in
     const va = volAmount();

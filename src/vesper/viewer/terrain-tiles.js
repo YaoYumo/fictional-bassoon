@@ -79,6 +79,7 @@ export class TerrainTiles {
     g.setAttribute('thc', new THREE.BufferAttribute(t.hc, 1));
     g.setAttribute('tgradc', new THREE.BufferAttribute(t.gradc, 3));
     g.setAttribute('trgb', new THREE.BufferAttribute(t.rgb, 4, true));
+    g.setAttribute('tbed', new THREE.BufferAttribute(t.bed, 4, true));
     g.setAttribute('tskirt', new THREE.BufferAttribute(t.skirt, 1));
     g.setAttribute('triv', new THREE.BufferAttribute(t.riv, 4));
     g.setAttribute('tflow', new THREE.BufferAttribute(t.flow, 3));

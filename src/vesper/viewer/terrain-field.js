@@ -165,6 +165,11 @@ export function buildTile(field, { face, level, ix, iy, N = 32 }) {
   const rel = new Float32Array(nv * 3), dir = new Float32Array(nv * 3), h = new Float32Array(nv), grad = new Float32Array(nv * 3), rgb = new Uint8Array(nv * 4), skirt = new Float32Array(nv);
   const hc = new Float32Array(nv), gradc = new Float32Array(nv * 3), c = [0, 0, 0], hp = new Float32Array(nv);
   const riv = new Float32Array(nv * 4), flow = new Float32Array(nv * 3);
+  // the bed as the water's edge would have it: under the shallows (to 12 m)
+  // the colour the ground would be there just above the sea (the beach's own
+  // sand carried on under the water), elsewhere the vertex's own, so the
+  // bed seen through the water meets the beach at the waterline in one colour
+  const bed = new Uint8Array(nv * 4), c2 = [0, 0, 0];
   // under the sea, the depth smoothed over ~2 km (the relief four times as
   // fine as COARSE: it finds the shoreline to within centimetres of depth
   // but none of the fine bumps), farther out (past ~1-2.5 m) going over to
@@ -203,6 +208,12 @@ export function buildTile(field, { face, level, ix, iy, N = 32 }) {
     field.colourAt(d, H[k], 1 - cu, freq, c);
     if (G) { field.groundFreq = 0; field._ground = own; }
     rgb[4 * o] = srgb(c[0]); rgb[4 * o + 1] = srgb(c[1]); rgb[4 * o + 2] = srgb(c[2]); rgb[4 * o + 3] = 255;
+    if (H[k] < field.seaLevel && H[k] > field.seaLevel - 12) {
+      if (G) { field.groundFreq = freq; field._ground = G[k]; }
+      field.colourAt(d, field.seaLevel + 0.3, 1 - cu, freq, c2);
+      if (G) { field.groundFreq = 0; field._ground = own; }
+      bed[4 * o] = srgb(c2[0]); bed[4 * o + 1] = srgb(c2[1]); bed[4 * o + 2] = srgb(c2[2]); bed[4 * o + 3] = 255;
+    } else for (let t = 0; t < 4; t++) bed[4 * o + t] = rgb[4 * o + t];
     riverAt(near, ux, uy, uz, R, RV[k], FX[k], FY[k], FZ[k], spacing * R, riv, flow, o, H[k], bend, k);
     // under the sea, into riv's first slot (no river there): how much of the
     // shore's waves to keep, none where the smoothed depth's contours bend
@@ -233,11 +244,11 @@ export function buildTile(field, { face, level, ix, iy, N = 32 }) {
   edge.forEach((src, q) => {
     const o = n1 * n1 + q;
     for (let t = 0; t < 3; t++) { rel[3 * o + t] = rel[3 * src + t]; dir[3 * o + t] = dir[3 * src + t]; grad[3 * o + t] = grad[3 * src + t]; gradc[3 * o + t] = gradc[3 * src + t]; }
-    h[o] = h[src]; hc[o] = hc[src]; hp[o] = hp[src]; for (let t = 0; t < 4; t++) { rgb[4 * o + t] = rgb[4 * src + t]; riv[4 * o + t] = riv[4 * src + t]; } skirt[o] = hang;
+    h[o] = h[src]; hc[o] = hc[src]; hp[o] = hp[src]; for (let t = 0; t < 4; t++) { rgb[4 * o + t] = rgb[4 * src + t]; bed[4 * o + t] = bed[4 * src + t]; riv[4 * o + t] = riv[4 * src + t]; } skirt[o] = hang;
     for (let t = 0; t < 3; t++) flow[3 * o + t] = flow[3 * src + t];
   });
   const index = tileIndex(N, quadFlips(H, N));
-  return { rel, dir, h, hp, grad, hc, gradc, rgb, skirt, riv, flow, index, lo, hi, freq, centre: [C.x, C.y, C.z] };
+  return { rel, dir, h, hp, grad, hc, gradc, rgb, bed, skirt, riv, flow, index, lo, hi, freq, centre: [C.x, C.y, C.z] };
 }
 
 // Which way each quad of a tile's grid is cut in two. Always the same way, a

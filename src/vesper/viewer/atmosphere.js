@@ -13,9 +13,20 @@
 //   - a high absorbing layer (60–150 km, an ozone-like band that takes out the
 //     greens and yellows) which turns the twilight sky violet and indigo over
 //     the orange of the horizon, rather than Earth-grey;
-//   - a crude multiple-scattering term to lift the shadowed side a little.
+//   - a crude multiple-scattering term to lift the shadowed side a little;
+//   - a low haze (the salt and dust the wind keeps up, the sea's spray and
+//     mist) in the lowest kilometre or so: grey, scattering mostly forward,
+//     as thick as the visibility at the ground says (hazeB = 3.912 / the
+//     visibility, the Koschmieder limit; 0 for none). It is what limits how far
+//     one sees over the ground or the sea (10 km or less), while from a few km
+//     up the sky overhead stays clear. Its optical depth is exact along a
+//     straight way (for a way to the ground: the height's exponential along a
+//     line, less the line's dip between its ends; out of the air: Chapman), its
+//     light a single colour along the way (the sunlight one optical depth in,
+//     plus the sky's light), composited in front of the rest of the air.
 // Lengths in metres, from the planet's centre; R the radius.
 // Tuned against a JS copy of the same model (tools/vesper/sky-preview.mjs).
+export const HAZE_H = 900;   // the low haze's scale height (m)
 export const ATMO = {
   HR: 40000, HM: 9000, TOP: 240000, OZ_A: 60000, OZ_B: 150000,
   BR: [3.0e-6, 7.5e-6, 19e-6], BM: 2.5e-6, BO: [1.2e-6, 3.0e-6, 0.08e-6], G: 0.75, MS: 0.2, EXPOSURE: 6.6,
@@ -29,6 +40,9 @@ export const ATMO_GLSL = /* glsl */`
   #define ATM_OZA ${f(ATMO.OZ_A)}
   #define ATM_OZB ${f(ATMO.OZ_B)}
   const vec3 ATM_BR = ${v3(ATMO.BR)}, ATM_BO = ${v3(ATMO.BO)};
+  #define ATM_HB ${f(HAZE_H)}
+  uniform float hazeB;
+  float atmHazeT = 1.0;    // the haze's own share of the last atmScatter's transmittance
   const float ATM_BM = ${f(ATMO.BM)}, ATM_BME = ${f(ATMO.BM * 1.1)}, ATM_G = ${ATMO.G.toFixed(3)}, ATM_MS = ${ATMO.MS.toFixed(3)}, ATM_EXP = ${ATMO.EXPOSURE.toFixed(2)};
   // the column along a ray from height h (in scale heights) at cos zenith c,
   // in scale heights, X = R / H; for rays that clear the planet only
@@ -62,10 +76,20 @@ export const ATMO_GLSL = /* glsl */`
     return pow(clamp(atmSun(p, s, R) * zen, 0.0, 1.0), vec3(0.6));
   }
   vec3 sunTint(float mu, float R) { return sunTintAt(vec3(0.0, R + 10.0, 0.0), vec3(sqrt(1.0 - mu * mu), mu, 0.0), R); }
+  // the low haze's optical depth along o + d t for t in [ta, tb]
+  // (tb >= 1e8: on out of the air)
+  float hazeDepth(vec3 o, vec3 d, float ta, float tb, float R) {
+    vec3 pa = o + d * ta; float ra = length(pa), aa = ra - R;
+    if (tb >= 1e8) return hazeB * ATM_HB * atmChapman(R / ATM_HB, max(aa, 0.0) / ATM_HB, dot(pa, d) / ra);
+    float ab = length(o + d * tb) - R, am = length(o + d * (0.5 * (ta + tb))) - R;
+    float x = (ab - aa) / ATM_HB, ea = exp(-aa / ATM_HB);
+    float avg = abs(x) < 1e-3 ? ea * (1.0 - 0.5 * x) : (ea - exp(-ab / ATM_HB)) / x;
+    return hazeB * (tb - ta) * avg * exp(clamp((0.5 * (aa + ab) - am) / ATM_HB, 0.0, 20.0));
+  }
   // the light the air scatters toward o along d out to tEnd (and no further
   // than the top of the air), N steps; T the transmittance over the same way
   vec3 atmScatter(vec3 o, vec3 d, float tEnd, vec3 s, float R, int N, out vec3 T) {
-    T = vec3(1.0);
+    T = vec3(1.0); atmHazeT = 1.0;
     vec2 top = atmSphere(o, d, R + ATM_TOP);
     float t0 = max(top.x, 0.0), t1 = min(tEnd, top.y);
     if (top.y <= 0.0 || t1 <= t0) return vec3(0.0);
@@ -87,7 +111,19 @@ export const ATMO_GLSL = /* glsl */`
       tau += ext * ds;
     }
     T = exp(-tau);
-    return L * ATM_EXP;
+    L *= ATM_EXP;
+    if (hazeB > 0.0) {
+      float th = exp(-hazeDepth(o, d, t0, tEnd >= 1e8 ? 1e9 : tEnd, R));
+      // its light: the sunlight one optical depth in (at most 30 km), scattered
+      // mostly forward, and the light of the sky and of the haze about it
+      float ts = t0 + min(min(tEnd, t1) - t0, min(1.0 / (hazeB * exp(-max(length(o + d * t0) - R, 0.0) / ATM_HB) + 1e-9), 3e4));
+      vec3 ps = o + d * ts; float mus = dot(ps, s) / length(ps);
+      float gH = 0.55, PH = 0.0795775 * (1.0 - gH * gH) / pow(1.0 + gH * gH - 2.0 * gH * c, 1.5);
+      vec3 S = atmSun(ps, s, R) * (0.28 + 2.4 * PH) + vec3(0.14, 0.17, 0.22) * smoothstep(-0.15, 0.25, mus);
+      L = L * th + S * (1.0 - th);
+      T *= th; atmHazeT = th;
+    }
+    return L;
   }
 `;
 

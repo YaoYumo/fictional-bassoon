@@ -12,6 +12,6 @@ self.onmessage = ({ data }) => {
   if (data.type === 'tile') {
     const t0 = performance.now(), tile = buildTile(field, data.tile);
     tile.key = data.tile.key; tile.ms = performance.now() - t0; tile.type = 'tile';
-    self.postMessage(tile, [tile.rel.buffer, tile.dir.buffer, tile.h.buffer, tile.hp.buffer, tile.grad.buffer, tile.hc.buffer, tile.gradc.buffer, tile.rgb.buffer, tile.skirt.buffer, tile.riv.buffer, tile.flow.buffer, tile.index.buffer]);
+    self.postMessage(tile, [tile.rel.buffer, tile.dir.buffer, tile.h.buffer, tile.hp.buffer, tile.grad.buffer, tile.hc.buffer, tile.gradc.buffer, tile.rgb.buffer, tile.bed.buffer, tile.skirt.buffer, tile.riv.buffer, tile.flow.buffer, tile.index.buffer]);
   }
 };

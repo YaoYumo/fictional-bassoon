@@ -225,7 +225,7 @@ export class VolumeClouds {
 
     this.marchU = {
       cloudMap: U.cloudMap, climateMap: U.climateMap, cloudShift: U.cloudShift, cloudTime: U.cloudTime, cover: U.cover,
-      depthMap: { value: null }, heightMap: U.heightMap, radiusM: U.radiusM, noiseVol: { value: vol }, invPVS: { value: new THREE.Matrix4() }, camPos: U.camPos, sunDir: U.sunDir, inAir: U.inAir,
+      depthMap: { value: null }, heightMap: U.heightMap, radiusM: U.radiusM, noiseVol: { value: vol }, invPVS: { value: new THREE.Matrix4() }, camPos: U.camPos, sunDir: U.sunDir, inAir: U.inAir, hazeB: U.hazeB,
       rBot: { value: 1 }, rTop: { value: 1.01 }, exag: U.exag, sigmaK: { value: 1 }, noiseScale: { value: 1062 / 52 }, pxRad: { value: 0.001 }, frame: { value: 0 },
       maxSteps: { value: 48 }, lightSteps: { value: 5 },
     };

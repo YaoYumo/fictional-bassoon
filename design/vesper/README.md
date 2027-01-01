@@ -199,8 +199,10 @@ loading screen says why.
     up and back a few metres at the water's edge, broken into a lace. The sand it reaches is
     darker and wet, glossy with a thin film that reflects the sky and the sun while the wash
     runs up and drains; its reach varies along the shore, so the edge of the water is ragged,
-    not a smooth line. Under the water the bed is the beach's own sand, wet (the globe's colour
-    a little way up the seabed's slope), so it does not change colour at the waterline.
+    not a smooth line, and the foam at it is a thin broken lace, not a white band. Under the
+    water the bed is the beach's own sand, as dark as the wet sand: each tile keeps, for its
+    vertices under the first 12 m of water, the colour the ground would be there just above the
+    sea (`tbed`), so beach and bed meet in one colour at the waterline.
     - The mouth: off it the river's water runs on into the sea as its plume, as muddy as the
       river (the same colour and the same murk) where it leaves and thinning as the jet slows
       and spreads, its edge soft and a little ragged, so the river fades into the sea.
@@ -281,6 +283,18 @@ loading screen says why.
   cloud thins out over the last ~1.3 km (×exag) above it and where a ray meets the fine ground,
   so it wraps a slope instead of ending in a hard line. Far clouds take the same haze as the far
   ground, toward the pale horizon sky. The stars are added (never darken) and are off in the air.
+- **Visibility near the ground** (atmosphere.js, the 地面能见度 menu: 10 / 6 / 3 / 1.5 km /
+  600 m, `?vis=` in km, 10 km by default): a low haze (scale height 900 m, grey, scattering
+  mostly forward) as thick as the visibility says (extinction 3.912 / visibility at the ground).
+  It fades the ground, the sea, the clouds and the sky near the horizon into its own colour (the
+  sunlight through it, reddened at a low sun, and the sky's light), and the sun's disc with them.
+  From a few km up the sky overhead stays clear; from orbit nothing changes. The sunlight on the
+  ground loses what the haze takes on the way down and gets part of it back as softer light from
+  the whole sky, so a thick haze flattens the shadows.
+- **Dark bands on the sea from orbit:** the windy belts' far whitecap share (2%, switched on by
+  the belts' wind) had laid a pale veil over them, and the calm belts between showed as two dark
+  bands across the ocean. It is now 0.4% at most, rising gently with the wind. The low sea fog
+  comes as more or fewer lobed sheets where the climate favours it, never as a veil over a belt.
 - **Tile seams and crests** (terrain-field.js, planet-view.js `TILE_VS`):
   - Each quad of a tile is cut along whichever diagonal follows the surface (the one whose
     middle lies nearer a Catmull-Rom estimate of the surface's middle there). Always cut the same
@@ -303,10 +317,15 @@ loading screen says why.
 - **Discharge** (`world.js` `atmosphere.discharge`): this is not in the Atlas. It was added on request
   and stays regional. The thin air breaks down at a lower voltage, and wind-blown salt and dust charge
   by friction, while the humid fog coasts bleed the charge away. The viewer shows two of its three places:
-  - at night over the 白脊盐原 (盐闪, drawn on the near tiles): now and then a spark crawls over
-    the crust, a jagged blue-white arc 2–9 m long with a branch, flickering a few strokes over
-    ~0.7 s. It lights only the ground within a few metres. One 60 m cell in twenty fires in each
-    0.7 s slot, so over a few hundred metres of flat there is one every second or two;
+  - at night over the 白脊盐原 (盐闪, `discharge-arcs.js`): rarely (about one every ten seconds
+    or so about the camera, within ~3 km of the ground), the crust lets go between two to five
+    points 3–40 m apart, and an arc leaps from one to the next through the air: a jagged 3D
+    channel arching 12–40% of its length high, with branches that fade to their tips, re-struck
+    several times over 0.5–1.3 s on slightly different paths (the large bends kept, the small ones
+    new each stroke). Drawn as camera-facing ribbons, a thin blue-white core and a faint halo,
+    never thinner than a pixel. It lights only the ground within some metres (each hop a segment
+    light in the tile shader). `?arcs=demo` fires one after another, `?arcs=hold` holds one
+    still, `?arcs=0` turns them off;
   - lightning in the southern storm belt's thick cloud (−30° to −62°), seen on the night side, in
     the flat deck only.
   - The third place, point discharge in the dry eastern wind gaps, is lore only.

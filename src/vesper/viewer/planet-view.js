@@ -51,7 +51,7 @@ const PLANET_VS = /* glsl */`
 // colours and slopes, computed by the game's own field. Positions come
 // relative to the tile's centre so that single precision holds a metre.
 const TILE_VS = /* glsl */`
-  attribute vec3 tdir, tgrad, tgradc, tflow; attribute float th, thp, thc, tskirt; attribute vec4 trgb, triv;
+  attribute vec3 tdir, tgrad, tgradc, tflow; attribute float th, thp, thc, tskirt; attribute vec4 trgb, triv, tbed;
   uniform float exag, radiusM;
   // the tiles' rule for detail (terrain-tiles.js): focal length (px), pixels a
   // vertex spacing may cover, and the distances (radii) past which it grows
@@ -59,7 +59,7 @@ const TILE_VS = /* glsl */`
   // the fine detail's own coordinates: metres from an origin near the camera
   // (single precision about the planet's centre holds only some 10 cm)
   uniform mat3 viewToPlanet; uniform vec3 camOffM;
-  varying vec3 vDir, vPos, vAlbedo, vNormal, vFlow, vDetail, vSeabed; varying float vH, vDc, vUp, vSk; varying vec4 vRiv;
+  varying vec3 vDir, vPos, vAlbedo, vNormal, vFlow, vDetail, vSeabed, vBed; varying float vH, vDc, vUp, vSk; varying vec4 vRiv;
   ${ZONAL_GLSL}
   ${WAVE_VS_GLSL}
   vec3 linear(vec3 c) { return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(0.04045, c)); }
@@ -96,7 +96,7 @@ const TILE_VS = /* glsl */`
     vSeabed = th < 0.0 ? -tgradc : vec3(0.0); vDc = -thc;
     // the height of this very point (down a skirt too), and 1 at a skirt's foot
     vUp = up - tskirt * exag; vSk = tskirt > 0.0 ? 1.0 : 0.0;
-    vDir = tdir; vPos = tdir * (1.0 + lift); vH = hM; vAlbedo = linear(trgb.rgb); vRiv = triv; vFlow = tflow;
+    vDir = tdir; vPos = tdir * (1.0 + lift); vH = hM; vAlbedo = linear(trgb.rgb); vBed = linear(tbed.rgb); vRiv = triv; vFlow = tflow;
     vNormal = th < 0.0 ? tdir : normalize(tdir - tgrad - (thc > 0.0 ? tgradc * (exag - 1.0) : vec3(0.0)));
     vec4 mv = modelViewMatrix * vec4(position + tdir * lift, 1.0);
     vDetail = viewToPlanet * mv.xyz * radiusM + camOffM;
@@ -199,48 +199,6 @@ const RIVER_FLOW_GLSL = /* glsl */`
   }
 `;
 
-// 盐闪 close by: in cells 60 m across, each now and then (one slot of 0.7 s
-// in twenty, so over a few hundred metres of flat one every second or two) a
-// spark of a few strokes; each stroke a jagged arc 2-9 m
-// long lying on the crust, with a branch, re-forked stroke by stroke. Returns
-// the arc's own light (never thinner than most of a pixel, and fainter then)
-// and the light it throws on the ground, gone within a few metres.
-const DISCHARGE_GLSL = /* glsl */`
-  // the distance from q (metres, from the arc's start, x along it) to a
-  // jagged arc of length L, pinned at its ends
-  float arcDist(vec2 q, float L, float seed) {
-    float t = clamp(q.x / L, 0.0, 1.0);
-    float off = (gNoise(vec2(t * 5.0, seed)) + 0.5 * gNoise(vec2(t * 13.0, seed + 3.0)) + 0.25 * gNoise(vec2(t * 31.0, seed + 7.0)) - 0.875) * L * 0.5 * sin(3.14159 * t);
-    return length(vec2(q.x - t * L, q.y - off));
-  }
-  vec2 saltArcs(vec2 P, float time, float fpM) {
-    const float CELL = 60.0, EVENT = 0.7;
-    vec2 cb = floor(P / CELL); float core = 0.0, light = 0.0;
-    for (int j = -1; j <= 1; j++) for (int i = -1; i <= 1; i++) {
-      vec2 cell = cb + vec2(float(i), float(j));
-      float ph = gHash21(cell + 4.2) * 97.0, slot = floor(time / EVENT + ph);
-      if (gHash21(cell + vec2(slot * 0.731, slot * 1.37)) < 0.95) continue;
-      float te = fract(time / EVENT + ph), stroke = floor(te * 14.0);
-      float fl = step(0.4, gHash21(cell + vec2(stroke, slot))) * (1.0 - smoothstep(0.75, 1.0, te));
-      if (fl <= 0.0) continue;
-      vec2 hh = gHash22(cell + slot), c0 = (cell + 0.2 + 0.6 * gHash22(cell + slot + 9.0)) * CELL;
-      float L = 2.0 + 7.0 * hh.x, an = hh.y * 6.2832, seed = slot * 3.7 + stroke * 0.37;
-      vec2 ax = vec2(cos(an), sin(an)), ay = vec2(-ax.y, ax.x), r = P - c0 + ax * L * 0.5;
-      vec2 q = vec2(dot(r, ax), dot(r, ay));
-      float dm = arcDist(q, L, seed);
-      // a branch off it, a little under half as long, at 30-60 degrees
-      float tb = 0.3 + 0.3 * hh.y, bb = (hh.x - 0.5) > 0.0 ? 1.0 : -1.0, ab = bb * (0.5 + 0.5 * hh.x);
-      vec2 bx = vec2(cos(ab), sin(ab)), by = vec2(-bx.y, bx.x), qb = q - vec2(tb * L, 0.0);
-      float db = arcDist(vec2(dot(qb, bx), dot(qb, by)), 0.45 * L, seed + 11.0);
-      float dist = min(dm, db + 0.02);
-      float wc = max(0.03, 0.7 * fpM);
-      core += fl * exp(-dist * dist / (wc * wc)) * min(1.0, 0.05 / wc) * (dm <= db ? 1.0 : 0.6);
-      light += fl * (0.9 / (1.0 + dist * dist * 1.5)) * exp(-dist / 3.0);
-    }
-    return vec2(core, light);
-  }
-`;
-
 const PLANET_FS = /* glsl */`
   ${COMMON}
   ${CLOUD_GLSL}
@@ -255,7 +213,9 @@ const PLANET_FS = /* glsl */`
   uniform vec4 lodK;
   ${GROUND_GLSL}
   ${RIVER_FLOW_GLSL}
-  ${DISCHARGE_GLSL}
+  // 盐闪's arcs in the air (discharge-arcs.js): each a segment (ends in the
+  // fine coordinates, m; w its strength) lighting the ground about it
+  uniform vec4 arcA[4], arcB[4];
   #endif
   uniform vec3 habMaskA; uniform vec2 habMaskB;
   uniform vec3 tint0, tint1, tint2, tint3, tint4;
@@ -263,7 +223,7 @@ const PLANET_FS = /* glsl */`
   uniform float riverMark, inAir;
   varying vec3 vDir, vPos;
   #ifdef TILE
-  varying vec3 vAlbedo, vNormal, vFlow, vDetail, vSeabed; varying float vH, vDc, vUp, vSk; varying vec4 vRiv;
+  varying vec3 vAlbedo, vNormal, vFlow, vDetail, vSeabed, vBed; varying float vH, vDc, vUp, vSk; varying vec4 vRiv;
   #endif
   const vec3 SKY = vec3(0.30, 0.56, 1.0), SUN = vec3(1.0, 0.96, 0.9);
   const vec3 SILT = vec3(0.07, 0.06, 0.042);    // a river's muddy water (and its plume off the mouth)
@@ -345,6 +305,14 @@ const PLANET_FS = /* glsl */`
     // red as the sun goes down; and the sky's own light, violet at twilight
     vec3 sunC = SUN * sunTint(max(mu, 0.0), radiusM);
     vec3 skyC = mix(vec3(0.30, 0.26, 0.62), SKY, smoothstep(0.0, 0.3, mu));
+    // the low haze (atmosphere.js hazeB) between the sun and the ground takes
+    // some of the sunlight and gives it back as a paler, softer light from
+    // all over the sky (only from inside the air, as the haze itself is drawn)
+    if (hazeB > 0.0 && inAir > 0.0) {
+      float hzS = exp(-hazeB * ATM_HB * atmChapman(radiusM / ATM_HB, max(h, 0.0) / ATM_HB, max(mu, 0.0)) * inAir);
+      skyC += sunC * (1.0 - hzS) * 2.6 * smoothstep(-0.1, 0.3, mu);
+      sunC *= hzS;
+    }
     // the sky's light most on ground that faces up into it
     // (from low down the whole bright sky is overhead, the more so at sunset)
     float skyK = 1.0 + inAir * (0.6 + 1.2 * (1.0 - smoothstep(0.0, 0.35, mu)));
@@ -364,7 +332,7 @@ const PLANET_FS = /* glsl */`
       float wetS = 1.0 - smoothstep(0.14, 0.32, hn);
       float film = 1.0 - smoothstep(run - 0.006, run + 0.004, hn);
       float lace = smoothstep(0.35, 0.7, gNoise(Pw / 0.8 + shorePhase) * 0.6 + gNoise(Pw / 0.25 + 3.0) * 0.4 * gFade(fpT, 0.25));
-      float edgeF = (1.0 - smoothstep(0.0, 0.02 + fpT * 0.004, abs(hn - run))) * (0.35 + 0.65 * lace) * smoothstep(0.05, 0.4, upS);
+      float edgeF = (1.0 - smoothstep(0.0, 0.012 + fpT * 0.003, abs(hn - run))) * lace * 0.8 * smoothstep(0.05, 0.4, upS);
       float sunUp = smoothstep(-0.04, 0.08, mu);
       col *= mix(1.0, 0.58, wetS);
       col += sunC * min(glint(d, v, sunDir, 0.03) * 0.25, 1.0) * wetS * (1.0 - film) * sunUp;   // the wet sand's sheen
@@ -478,15 +446,11 @@ const PLANET_FS = /* glsl */`
         // the shallows: a sandy bed through clear water, lost some 4 m down
         // (less where the river's silt comes out)
         depthW = depth; clear = mix(4.0, 0.9, plume); absorb = mix(vec3(0.38, 0.09, 0.06), vec3(0.12, 0.18, 0.32), plume);
-        // the bed: the beach's own sand carried on under the water, wet (the
-        // ground's colour from the globe's map ~2.5 km inland, up the seabed's
-        // slope), so that it does not change colour at the waterline
-        bedCol = vec3(0.30, 0.25, 0.18);
-        if (dot(vSeabed, vSeabed) > 1e-14) {
-          vec3 beach = look(albedoMap, lookOf(normalize(d - normalize(vSeabed) * (2500.0 / radiusM)))).rgb;
-          if (beach.r - beach.b > 0.02) bedCol = beach;
-        }
-        bedCol *= 0.6 * lit;
+        // the bed: the beach's own sand carried on under the water, wet
+        // (terrain-field.js: the ground's colour there just above the sea), as
+        // dark as the wet sand at the water's edge, so that the two meet in one
+        // colour at the waterline
+        bedCol = vBed * 0.58 * lit;
   #endif
         // whitecaps: where the wind is strong, on the highest crests of a wave
         // group, in patches drawn out downwind and drifting, broken up into
@@ -495,7 +459,11 @@ const PLANET_FS = /* glsl */`
         // crests made regular stripes of foam all over the sea. Farther off
         // only their share of the sea, a faint whitening of the windy belts.
         float windy = smoothstep(0.75, 1.15, amp), seen = 1.0 - smoothstep(0.6, 2.5, fpM);
-        float far = windy * 0.02;
+        // (from afar a faint share only, rising gently with the wind: at 2% of
+        // the sea, gated on the belts' wind, it had laid a pale veil over the
+        // windy belts, and the calm belts between showed as dark bands across
+        // the ocean from orbit)
+        float far = smoothstep(0.45, 1.2, amp) * 0.004;
         float near = 0.0;
         if (seen > 0.0 && windy > 0.0) {
           float crest = eta / (0.35 * (amp * 1.4 + 0.6));
@@ -531,7 +499,7 @@ const PLANET_FS = /* glsl */`
         float reach = 2.5 + 2.0 * sin(shorePhase + 0.7);
         float wash = (1.0 - smoothstep(0.3 * reach, reach, fromEdge)) * (1.0 - smoothstep(0.3, 0.8, depth));
         float washLace = smoothstep(-0.15, 0.25, carried(wp / 1.5 + 9.0, cur * 4.0, 6.0, fpM / 1.5));
-        foam = max(foam, wash * mix(0.05, 0.8, washLace) * surfSeen * smoothstep(0.0, 0.6, amp));
+        foam = max(foam, wash * 0.65 * washLace * washLace * surfSeen * smoothstep(0.0, 0.6, amp));
   #endif
       } else {
         // a river: muddy water, its surface carried down it at its own pace
@@ -629,8 +597,14 @@ const PLANET_FS = /* glsl */`
         vec3 fq = fp + vec3(2.0 * PI * cos(lat) * 14.0, 0.0, 0.0);
         lobes = mix(lobes, fbm(fq, 4, px * 24.0), wrapK); fine = mix(fine, fbm(fq * 9.0, 4, px * 216.0), wrapK);
       }
-      float shape = fogK * clamp(cover, 0.0, 1.4) * (0.75 + 1.4 * lobes) + fine * 0.06;
-      float fog = smoothstep(0.29, 0.50, shape) * (0.22 + 0.2 * fine);
+      // Where the climate favours fog it comes as more of these sheets, not as
+      // a thicker veil: the sheets show where the lobes rise over a level
+      // that falls as the climate's fog rises. (A veil thresholded on the
+      // climate alone lay over whole latitude belts of open sea, and the belts
+      // without it showed as two dark bands across the ocean from orbit.)
+      float fogC = clamp(fogK * clamp(cover, 0.0, 1.4) * 1.6, 0.0, 1.0);
+      float lvl = mix(0.30, -0.12, fogC) - fine * 0.05;
+      float fog = smoothstep(lvl, lvl + 0.07, lobes) * smoothstep(0.08, 0.35, fogC) * (0.22 + 0.2 * fine);
       vec3 fogCol = vec3(0.84, 0.88, 0.92) * (0.95 + 0.6 * fine) * (sunC * max(mu, 0.0) * smoothstep(-0.05, 0.15, mu) * 1.55 + skyC * 0.06 * day + vec3(0.004));
       // a sheet seen from above: close by, the camera is down among it, not over it
       fog *= smoothstep(0.01, 0.05, length(camPos - vPos));
@@ -655,21 +629,19 @@ const PLANET_FS = /* glsl */`
       seen = mix(seen, col * Ta + ins, inAir);
     }
     col = seen;
-    // 盐闪 (world.js atmosphere.discharge): at night over the salt flat, where
-    // the dry wind lifts the salt, now and then a spark crawls over the crust:
-    // a jagged blue-white arc a few metres long, flickering for under a
-    // second, that lights only the ground about it (DISCHARGE_GLSL saltArcs)
+    // 盐闪 (world.js atmosphere.discharge, discharge-arcs.js): the ground lit by
+    // an arc leaping through the air over it, only within some metres
   #ifdef TILE
-    float saltA = acos(clamp(dot(d, saltCentre), -1.0, 1.0));
-    if (saltA < 0.24 && h >= 0.0 && fpM < 20.0) {
-      float night = 1.0 - smoothstep(-0.12, 0.02, mu);
-      // the salt crust as the ground's detail knows it (ground-detail.js)
-      float salty = smoothstep(0.20, 0.34, dot(vAlbedo, vec3(0.3, 0.5, 0.2))) * smoothstep(0.02, 0.07, vAlbedo.r - vAlbedo.b) * (1.0 - smoothstep(0.17, 0.24, saltA));
-      if (night * salty > 0.0) {
-        vec2 ga = saltArcs(vec2(dot(vDetail, detE), dot(vDetail, detN)), cloudTime, fpM);
-        vec3 arcC = vec3(0.6, 0.75, 1.0);
-        col += (albedo * arcC * ga.y * 1.6 + arcC * ga.x * 3.0) * night * salty;
+    if (arcA[0].w + arcA[1].w + arcA[2].w + arcA[3].w > 0.0) {
+      vec3 al = vec3(0.0);
+      for (int i = 0; i < 4; i++) {
+        if (arcA[i].w <= 0.0) continue;
+        vec3 a = arcA[i].xyz, ab = arcB[i].xyz - a;
+        float t = clamp(dot(vDetail - a, ab) / max(dot(ab, ab), 1e-6), 0.0, 1.0);
+        vec3 lv = a + ab * t - vDetail; float dd = max(length(lv), 0.05);
+        al += arcA[i].w * max(dot(n, lv / dd), 0.0) * 0.25 / (1.0 + dd * dd * 0.2) * exp(-dd / (0.15 * length(ab) + 2.5));
       }
+      col += albedo * vec3(0.6, 0.72, 1.0) * al;
     }
   #endif
     if (habOn > 0.0) {
@@ -814,7 +786,7 @@ const SKY_FS = /* glsl */`
     vec3 T, c = atmScatter(o, v, tEnd, sunWorld, radiusM, 16, T);
     // the sun's disc, as much of it as comes through
     float s = max(dot(v, sunWorld), 0.0);
-    c += atmSun(o, sunWorld, radiusM) * (smoothstep(0.99996, 0.99999, s) * 40.0 + pow(s, 3000.0) * 6.0) * (g.x > 0.0 ? 0.0 : 1.0);
+    c += atmSun(o, sunWorld, radiusM) * atmHazeT * (smoothstep(0.99996, 0.99999, s) * 40.0 + pow(s, 3000.0) * 6.0) * (g.x > 0.0 ? 0.0 : 1.0);
     gl_FragColor = vec4(c * amount, 1.0);
     #include <tonemapping_fragment>
     #include <colorspace_fragment>
@@ -923,7 +895,7 @@ export class PlanetView {
       cloudShift: { value: 0 }, cloudTime: { value: 0 }, cover: { value: 1 }, cloudShadow: { value: 1 }, cloudAlt: { value: 0 }, habOn: { value: 0 },
       habMaskA: { value: new THREE.Vector3(1, 1, 1) }, habMaskB: { value: new THREE.Vector2(1, 1) },
       tint0: { value: tint('copperCoil') }, tint1: { value: tint('windHarp') }, tint2: { value: tint('tidalVane') }, tint3: { value: tint('frostWeave') }, tint4: { value: tint('saltWindow') },
-      pick: { value: new THREE.Vector3(0, 0, 1) }, pickOn: { value: 0 }, pickR: { value: 0.012 }, riverMark: { value: 0 }, inAir: { value: 0 }, flowShow: { value: 0 },
+      pick: { value: new THREE.Vector3(0, 0, 1) }, pickOn: { value: 0 }, pickR: { value: 0.012 }, riverMark: { value: 0 }, inAir: { value: 0 }, flowShow: { value: 0 }, hazeB: { value: 3.912 / 10000 }, arcA: { value: [] }, arcB: { value: [] },
       saltCentre: { value: PlanetView.dirOf(meta.saltBasin?.lonDeg ?? 70.9, meta.saltBasin?.latDeg ?? 16.8) },
       currentMap: { value: currentTexture(currents) }, riverMap: { value: riverTexture(flow.rivers, meta.radius) }, currentScale: { value: flow.currentScale },
       waveK: { value: [] }, waveP: { value: [] }, waveAnchor: { value: new THREE.Vector3(0, 0, 1) }, seaTime: { value: 0 },
@@ -955,7 +927,7 @@ export class PlanetView {
     this.tilt.add(this.air);
 
     this.starField = this.stars(); this.scene.add(this.starField);
-    this.skyUniforms = { up: { value: new THREE.Vector3(0, 1, 0) }, sunWorld: { value: this.sun }, amount: { value: 0 }, camR: { value: meta.radius }, radiusM: { value: meta.radius } };
+    this.skyUniforms = { up: { value: new THREE.Vector3(0, 1, 0) }, sunWorld: { value: this.sun }, amount: { value: 0 }, camR: { value: meta.radius }, radiusM: { value: meta.radius }, hazeB: this.uniforms.hazeB };
     this.sky = new THREE.Mesh(new THREE.SphereGeometry(1, 48, 24), new THREE.ShaderMaterial({ uniforms: this.skyUniforms, vertexShader: SKY_VS, fragmentShader: SKY_FS, side: THREE.BackSide, depthWrite: false, depthTest: false }));
     this.sky.renderOrder = -10; this.sky.frustumCulled = false; this.sky.visible = false; this.scene.add(this.sky);
     this.tilt.rotation.z = meta.axialTilt;
