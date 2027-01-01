@@ -90,7 +90,9 @@ The first one is 风梳木 (`windHarp`).
     keeps the ends the walk cannot go past, ignoring bumps on the rope. Each tip carries the path
     back toward the trunk.
 - `src/vesper/flora/wind-harp-asset.js` (`placeLeaves`, pure maths) hangs the leaves from those
-  paths, mostly right at the tips.
+  paths, at the tips and back along the upper limbs, as a curtain off the arch (90–125 by seed).
+  - Each strip is 34–58 % of the tree long, as in the atlas, and stops short of the ground.
+  - They are stretched to hang: longer down than across, and narrower than the modelled blade.
   - They swing downwind (+x), more tightly and further out the stronger the prevailing wind.
   - 当下风向 turns the hanging tips on their own: when they point away from where the trunk
     bends, the wind has changed (the atlas's reading of the tree).

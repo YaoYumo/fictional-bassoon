@@ -300,10 +300,11 @@ if (fs.existsSync(attachFile)) {
     assert.ok(attach.tips.length >= 20, `${attach.tips.length} branch tips`);
     const a = placeLeaves(attach, { seed: 4410, height: 4 }), b = placeLeaves(attach, { seed: 4410, height: 4 });
     assert.deepEqual(a, b, 'same seed, same tree');
-    assert.ok(a.leaves.length >= 50 && a.leaves.length <= 160, `${a.leaves.length} leaves`);
+    assert.ok(a.leaves.length >= 80 && a.leaves.length <= 220, `${a.leaves.length} leaves`);
     let down = 0;
     for (const l of a.leaves) {
       assert.ok(l.p[1] > 0.4 * 4 && l.p[1] < 4.2, `leaf at height ${l.p[1]}`);
+      assert.ok(l.p[1] - l.sv[1] * 0.66 > 0.05 * 4, 'the blade stays off the ground');
       near(Math.hypot(...l.q), 1, 1e-9, 'unit quaternion');
       // where the blade tip goes: local -x (and down), rotated by q
       const [x, y, z, w] = l.q, v = [-1, 0, 0];

@@ -78,7 +78,7 @@ export async function buildAssetPlant(species, opts) {
   inst.count = leaves.length; inst.name = 'Leaves'; inst.userData.keep = true;
   inst.castShadow = inst.receiveShadow = true;
   const M = new THREE.Matrix4(), P = new THREE.Vector3(), Q = new THREE.Quaternion(), S = new THREE.Vector3();
-  leaves.forEach((l, i) => { M.compose(P.fromArray(l.p), Q.fromArray(l.q), S.setScalar(l.s)); inst.setMatrixAt(i, M); });
+  leaves.forEach((l, i) => { M.compose(P.fromArray(l.p), Q.fromArray(l.q), l.sv ? S.fromArray(l.sv) : S.setScalar(l.s)); inst.setMatrixAt(i, M); });
   inst.instanceMatrix.needsUpdate = true; inst.computeBoundingSphere(); inst.computeBoundingBox?.();
   group.add(inst);
 

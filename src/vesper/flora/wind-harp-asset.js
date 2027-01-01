@@ -43,7 +43,7 @@ const qMul = (a, b) => [
  * @param attach  parsed attach.json
  * @param opts    { seed, height (m), wind 0..1, humidity 0..100, fronds (0 = by seed) }
  * @param leafLength  arc length of the leaf card in its own units (leaf.glb extras.length)
- * @returns { scale, leaves: [{ p:[x,y,z] (m), q:[x,y,z,w], s }], config }
+ * @returns { scale, leaves: [{ p:[x,y,z] (m), q:[x,y,z,w], s, sv:[x,y,z] (per-axis scale) }], config }
  */
 export function placeLeaves(attach, opts = {}, leafLength = 1.286) {
   const config = { ...defaults, ...opts };
@@ -52,7 +52,7 @@ export function placeLeaves(attach, opts = {}, leafLength = 1.286) {
   const tips = attach.tips;
   if (!tips?.length) return { scale, leaves: [], config };
   // how many: the seed, fuller where the fog is heavier
-  const N = config.fronds ? Math.round(config.fronds) : Math.round(r(70, 110) * (0.75 + 0.45 * wet));
+  const N = config.fronds ? Math.round(config.fronds) : Math.round(r(90, 125) * (0.75 + 0.45 * wet));
   // a tree keeps some tips bare, and some carry a tassel
   const weight = tips.map((_, i) => { const g = fork(seed, 500 + i); return g() < 0.15 ? 0 : pow(g(0.2, 1), 1.5); });
   const total = weight.reduce((a, b) => a + b, 0) || 1;
@@ -64,14 +64,19 @@ export function placeLeaves(attach, opts = {}, leafLength = 1.286) {
     let x = g() * total, i = 0;
     while (i < tips.length - 1 && (x -= weight[i]) > 0) i++;
     const path = tips[i].path;
-    const back = pow(g(), 1.8) * 0.2 * attach.height;                   // most hang right at the tip
+    // a curtain off the arch: at the tips and back along the upper limbs
+    const back = pow(g(), 1.3) * 0.38 * attach.height;
     const p = along(path, back);
     const yaw = Math.PI + gust + (g() - 0.5) * 2 * spread;
     const tilt = wind * g(0.1, 0.45) + g(-0.1, 0.1);                   // streamed out downwind
     const pitch = g(-0.18, 0.18);
     const q = qMul(qAxis(across, tilt), qMul(qAxis([1, 0, 0], pitch), qAxis([0, 1, 0], yaw)));
-    const len = g(0.15, 0.25) * H * (0.9 + 0.2 * wet);                   // blade length in metres
-    leaves.push({ p: p.map((v) => v * scale), q, s: len / leafLength });
+    // long strips as in the atlas: about half the tree, never down to the ground
+    const y = p[1] * scale, drop = 0.62;                                 // metres of fall per metre of blade
+    const len = Math.min(g(0.34, 0.58) * H * (0.9 + 0.2 * wet), Math.max(0.15 * H, (y - 0.1 * H) / drop));
+    const sc = len / leafLength;
+    // stretched to hang: longer down than across, the strip narrower than the blade as modelled
+    leaves.push({ p: p.map((v) => v * scale), q, s: sc, sv: [sc * 0.85, sc * 1.2, sc * g(0.45, 0.6)] });
   }
   return { scale, leaves, config };
 }
