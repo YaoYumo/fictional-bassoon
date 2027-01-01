@@ -5,6 +5,7 @@ import * as THREE from 'three';
 import { FLORA } from '../flora/index.js';
 import { toGLB } from '../flora/glb.js';
 import { buildAssetPlant, loadParts } from './asset-plant.js';
+import { EXTRAS } from './ground-assets.js';
 
 const SOURCE = 'design/vesper/source/';
 // what each grows on, sRGB
@@ -54,7 +55,7 @@ export class FloraView {
       if (!data.retry) return data;
     }
     const t = performance.now(), p = FLORA[id].make(opts);
-    return { job, id, meshes: p.M, bounds: p.bounds, tri: p.tri, N: p.N, target: p.target, config: p.config, inst: p.inst, ms: performance.now() - t };
+    return { job, id, meshes: p.M, bounds: p.bounds, tri: p.tri, N: p.N, target: p.target, config: p.config, inst: p.inst, glints: p.glints, ms: performance.now() - t };
   }
 
   material(species, m) {
@@ -93,7 +94,24 @@ export class FloraView {
     return this.plant;
   }
 
+  // a creature or ground asset (ground-assets.js): a group it builds, perhaps animated
+  async showExtra(sp, opts) {
+    const job = ++this.job, t = performance.now();
+    const data = await sp.build({ ...sp.defaults, ...opts });
+    if (job !== this.job) return null;
+    this.clear();
+    this.root.add(data.group); this.update = data.update || null; this.follow = data.follow || null; this.followLast = null;
+    data.group.updateMatrixWorld(true);
+    let b = data.bounds;
+    if (!b) { const box = new THREE.Box3().setFromObject(data.group, true); b = [box.min.x, Math.max(0, box.min.y), box.min.z, box.max.x, box.max.y, box.max.z]; }
+    this.plant = { ...data, M: [], bounds: b, species: sp, extra: true, config: { ...sp.defaults, ...opts }, ms: performance.now() - t };
+    this.frame(sp, b);
+    return this.plant;
+  }
+
   async show(id, opts) {
+    if (EXTRAS[id]) return this.showExtra(EXTRAS[id], opts);
+    this.update = null; this.follow = null;
     const species = FLORA[id];
     if (species.asset && !species.assetFailed) {
       const p = await this.showAsset(species, opts);
@@ -132,6 +150,7 @@ export class FloraView {
         data.tri += list.length * (src.geometry.index ? src.geometry.index.count : src.geometry.attributes.position.count) / 3;
       }
     }
+    if (data.glints?.length) this.root.add(this.glintPoints(data.glints));
     for (const m of data.meshes) {
       const g = new THREE.BufferGeometry();
       g.setAttribute('position', new THREE.BufferAttribute(m.p, 3));
@@ -152,12 +171,53 @@ export class FloraView {
     return this.plant;
   }
 
+  // 霜绒毯's dew: drops a fraction of a millimetre across on the rim hairs. Too small to model; each is
+  // a point that catches the sun: a tiny sphere always has a highlight, but the wind trembles the
+  // hairs, so its glint toward the eye flares and fades (a random normal wobbling per drop).
+  glintPoints(arr) {
+    const n = arr.length / 4, pos = new Float32Array(n * 3), seed = new Float32Array(n);
+    for (let i = 0; i < n; i++) { pos.set(arr.subarray(i * 4, i * 4 + 3), i * 3); seed[i] = arr[i * 4 + 3]; }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(pos, 3)); g.setAttribute('aSeed', new THREE.BufferAttribute(seed, 1));
+    this.glintMat ||= new THREE.ShaderMaterial({
+      uniforms: { uTime: { value: 0 }, uSun: { value: new THREE.Vector3(0, 1, 0) }, uSunCol: { value: new THREE.Color('#fff2e0') }, uPx: { value: 600 }, uR: { value: 0.0004 } },
+      vertexShader: `
+        uniform float uTime, uPx, uR; uniform vec3 uSun;
+        attribute float aSeed; varying float vGlint;
+        vec3 hash3(float s) { return fract(sin(vec3(s * 91.7, s * 47.3 + 3.1, s * 13.9 + 7.7)) * 43758.5453); }
+        void main() {
+          vec4 wp = modelMatrix * vec4(position, 1.0), mv = viewMatrix * wp;
+          vec3 h = hash3(aSeed * 17.0 + 1.0);
+          // the drop's facet toward the light: random, trembling in the wind
+          float w = uTime * (1.5 + 2.5 * h.x) + 6.2832 * h.y;
+          vec3 nd = normalize(h * 2.0 - 1.0 + vec3(0.35 * sin(w), 0.6, 0.35 * cos(w * 1.3)));
+          vec3 V = normalize(cameraPosition - wp.xyz), R = reflect(-uSun, nd);
+          vGlint = 0.06 + 5.0 * pow(max(dot(R, V), 0.0), 60.0) * step(0.0, uSun.y);
+          gl_Position = projectionMatrix * mv;
+          // its disc, never under a pixel and a flare a little larger when it glints
+          gl_PointSize = clamp(uR * uPx / -mv.z, 1.2, 6.0) * (1.0 + 1.5 * min(vGlint, 1.0));
+        }`,
+      fragmentShader: `
+        uniform vec3 uSunCol; varying float vGlint;
+        void main() {
+          vec2 c = gl_PointCoord * 2.0 - 1.0; float r = dot(c, c);
+          if (r > 1.0) discard;
+          float core = exp(-r * 6.0), star = max(0.0, 1.0 - 14.0 * abs(c.x * c.y)) * (1.0 - r);
+          gl_FragColor = vec4(uSunCol * vGlint * (core + 0.5 * star * min(vGlint, 1.0)), 1.0);
+        }`,
+      transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+    });
+    const pts = new THREE.Points(g, this.glintMat);
+    pts.name = 'Dew glints'; pts.frustumCulled = false;
+    return pts;
+  }
+
   frame(species, b) {
     const sx = b[3] - b[0], sy = b[4] - b[1], sz = b[5] - b[2], size = Math.max(sx, sy, sz, 0.01);
     const centre = new THREE.Vector3((b[0] + b[3]) / 2, Math.max(0, (b[1] + b[4]) / 2), (b[2] + b[5]) / 2);
     this.size = size; this.centre = centre;
     this.ground.scale.setScalar(size * 6); this.ground.position.set(centre.x, species.ground ?? Math.min(0, b[1] * 0.15), centre.z);
-    this.groundMat.color.set(GROUND[species.id] || '#444');
+    this.groundMat.color.set(GROUND[species.id] || species.groundColor || '#444');
     this.scene.fog.near = size * 2.6; this.scene.fog.far = size * 6.5;
     this.camera.near = size * 0.005; this.camera.far = size * 60; this.camera.updateProjectionMatrix();
     const k = this.key, s = size * 1.6;
@@ -170,9 +230,19 @@ export class FloraView {
 
   glb() {
     if (!this.plant) return null;
-    if (this.plant.asset || this.plant.parts) return null;   // the hand-made version: its GLBs are in design/vesper/flora/<id>/
+    if (this.plant.asset || this.plant.parts || this.plant.extra) return null;   // the hand-made version: its GLBs are in design/vesper/flora/<id>/
     return toGLB(this.plant, this.plant.species);
   }
 
-  render() { this.renderer.render(this.scene, this.camera); }
+  render() {
+    const now = performance.now() / 1000, dt = Math.min(0.1, now - (this.last ?? now)); this.last = now;
+    if (this.update) this.update(dt);
+    if (this.glintMat) {
+      const u = this.glintMat.uniforms;
+      u.uTime.value = performance.now() / 1000;
+      u.uSun.value.subVectors(this.key.position, this.key.target.position).normalize();
+      u.uPx.value = this.renderer.getDrawingBufferSize(this._px ||= new THREE.Vector2()).y / (2 * Math.tan(THREE.MathUtils.degToRad(this.camera.fov) / 2));
+    }
+    this.renderer.render(this.scene, this.camera);
+  }
 }

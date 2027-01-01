@@ -22,7 +22,7 @@ export function make(opts = {}) {
   // stolon segment whose texture wraps the runners, its node ring on every node
   const leafM = config.parts && config.parts.leaf && config.parts.leaf.axes ? config.parts.leaf : null;
   const stemM = config.parts && config.parts.stem && config.parts.stem.kind === 'vesper-stem' ? config.parts.stem : null;
-  const inst = [], crowd = new Crowd(2.5);
+  const inst = [], glints = [], crowd = new Crowd(2.5);
   if (stemM) stems.part = 'stem';
   fuzz.tex = 2;    // the leaves keep the bark layer: felted, dark
 
@@ -66,35 +66,42 @@ export function make(opts = {}) {
         return add(add(add(base, mul(up, len * v - curlTip * 0.4)), mul(sideDir, across)), [0, cup * (u * 2 - 1) ** 2 * w + curlTip * 0.6, 0]);
       };
       if (leafM) {
-        // the modelled leaf: base on the node, along the rosette's direction, width and length from the
-        // generator, the face that is up in the model facing up (cupped like the generated one). It
-        // must not pass through a leaf already placed: turned a little, lifted to lie over it, a little
-        // smaller, a few times; else left out.
+        // the modelled leaf, placed as a real rosette lies: flat shingles round the node, the outer
+        // (older) leaves longest and flattest, each inner (younger) one a little shorter, higher and
+        // more upright, so it lies over the ones before; the golden angle spreads them evenly.
+        // It must not pass through a leaf already placed (the crown, where they all join, aside):
+        // else nudged a little (turned, raised, smaller) a few times, or left out.
         const A = leafM.axes.along, Wm = leafM.axes.across, Nm = leafM.axes.normal, Lm = leafM.length, Wd = Math.max(...leafM.width) * Lm;
-        const PX = leafM.proxy, tint = g(0.85, 1.1), turn = g() < 0.5 ? 1 : -1;
+        const PX = leafM.proxy, tint = g(0.85, 1.1), turn = g() < 0.5 ? 1 : -1, f = j / Math.max(1, k - 1);
+        const aj = node.a + j * 2.39996 + g(-0.12, 0.12), lenJ = len * (1 - 0.3 * f), widJ = wid * (1 - 0.15 * f);
+        const riseJ = max(0.03, 0.1 + 0.45 * pow(f, 1.3) + g(-0.04, 0.04) - 0.25 * old);
         let put = null;
-        // the rosette shingles: each leaf from a small ring round the node, the later (inner, younger)
-        // ones a little higher and more upright, so they lie over the earlier ones
-        const b0 = add(add(node.p, [0, 0.3 + 0.045 * j * size, 0]), mul(dir, 0.12 * size)), r0 = rise + 0.06 * j;
         for (let t = 0; t < 8 && !put; t++) {
-          const a2 = a + turn * (t % 2 ? -1 : 1) * 0.12 * Math.ceil(t / 2), d2 = [C(a2), 0, S(a2)], s2 = [-S(a2), 0, C(a2)];
-          const tl = Math.atan(r0 + 0.25 * t), u2 = unit(add(mul(d2, C(tl)), mul(Y, S(tl)))), k2 = pow(0.95, t), base = add(b0, [0, 0.03 * t * size, 0]);
-          const nUp = unit(cross(s2, u2)), sa = len * k2 / Lm, sw = wid * k2 / Wd, sn = 0.5 * (sa + sw) * (1 + 0.6 * old);
+          const a2 = aj + turn * (t % 2 ? -1 : 1) * 0.15 * Math.ceil(t / 2), d2 = [C(a2), 0, S(a2)], s2 = [-S(a2), 0, C(a2)];
+          const tl = Math.atan(riseJ + 0.05 * t), u2 = unit(add(mul(d2, C(tl)), mul(Y, S(tl)))), k2 = pow(0.94, t);
+          const base = add(add(node.p, [0, 0.3 + (0.03 * j + 0.02 * t) * size, 0]), mul(d2, 0.1 * size * (1 - f)));
+          const nUp = unit(cross(s2, u2)), sa = lenJ * k2 / Lm, sw = widJ * k2 / Wd, sn = 0.5 * (sa + sw) * (1 + 0.6 * old);
           const col = (jj) => [0, 1, 2].map((r) => s2[r] * sw * Wm[jj] + u2[r] * sa * A[jj] + nUp[r] * sn * Nm[jj]);
           const c0 = col(0), c1 = col(1), c2 = col(2);
-          const world = (q, v) => { const x = q[0] + Nm[0] * old * 0.45 * v * v, y = q[1] + Nm[1] * old * 0.45 * v * v, z = q[2] + Nm[2] * old * 0.45 * v * v; return [0, 1, 2].map((r) => base[r] + c0[r] * x + c1[r] * y + c2[r] * z); };
+          // model units -> plant; v (0 base .. 1 tip) curls a dry leaf as the shader does
+          const world = (q, v) => { const cu = old * 0.45 * v * v, x = q[0] + Nm[0] * cu, y = q[1] + Nm[1] * cu, z = q[2] + Nm[2] * cu; return [0, 1, 2].map((r) => base[r] + c0[r] * x + c1[r] * y + c2[r] * z); };
           const pts = [];
           if (PX) for (let i = 0; i < PX.cols * PX.rows; i++) pts.push(world(PX.p.slice(i * 3, i * 3 + 3), Math.floor(i / PX.cols) / (PX.rows - 1)));
-          const tris = PX ? gridTris(pts, PX.cols, PX.rows) : [];
-          if (!PX || crowd.fits(tris)) { if (PX) crowd.add(tris); put = { m: [...c0, 0, ...c1, 0, ...c2, 0, ...base, 1], pts, nUp, s2, u2, k2 }; }
+          const tris = PX ? gridTris(pts.slice(PX.cols), PX.cols, PX.rows - 1) : [];
+          if (!PX || crowd.fits(tris)) { if (PX) crowd.add(tris); put = { m: [...c0, 0, ...c1, 0, ...c2, 0, ...base, 1], world }; }
         }
         if (put) {
           inst.push({ part: 'leaf', m: put.m, c: tint, o: old });
-          // dew rests in the cup, on the midrib
-          if (dew && !lod && melt > 0.2 && g() < 0.55 * melt && PX) {
-            const v = g(0.35, 0.75) * (PX.rows - 1), j = Math.floor(v), f = v - j, mid = (jj) => put.pts[jj * PX.cols + 1];
-            const p = add(mul(mid(j), 1 - f), mul(mid(Math.min(PX.rows - 1, j + 1)), f)), rr = g(0.07, 0.15) * size * put.k2;
-            bead(drops, at(p, put.nUp, rr * 0.8), rr, [put.s2, put.nUp, put.u2], lod);
+          // dew: tiny drops caught on the silver hairs of the rim, not beads in the cup
+          const R = leafM.rim;
+          if (dew && !lod && melt > 0.2 && R) {
+            const n = Math.round(g(0, 12) * melt * (1 - old));
+            for (let q = 0; q < n; q++) {
+              const x = g(0, R.n - 1.001), i0 = Math.floor(x), fr = x - i0, at2 = (i, c) => R.p[i * 3 + c];
+              const qm = [0, 1, 2].map((c) => at2(i0, c) * (1 - fr) + at2(i0 + 1, c) * fr);
+              const v = clip((qm[0] * A[0] + qm[1] * A[1] + qm[2] * A[2]) / Lm);
+              glints.push(...put.world(qm, v), g());
+            }
           }
         }
       }
@@ -131,6 +138,8 @@ export function make(opts = {}) {
     res.M = res.M.filter((m) => m !== leaves); res.tri -= leaves.idx.length / 3;
     const k = res.scale;
     res.inst = inst.map((it) => ({ ...it, m: it.m.map((x, i) => (i % 4 === 3 ? x : x * k)) }));
+    // the rim drops: x, y, z (m) and a random number each, for the viewer's glints
+    res.glints = Float32Array.from(glints, (x, i) => (i % 4 === 3 ? x : x * k));
   }
   return res;
 }

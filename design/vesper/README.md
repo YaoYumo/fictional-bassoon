@@ -178,7 +178,14 @@ The first one is 风梳木 (`windHarp`).
     and more upright than the last) so that nearly all leaves fit. 潮扇's extra fans and 盐窗囊's
     pods are tested the same way; a fan is tested both open and as it is, so the tide never changes
     how many there are.
-  - **Dew** (霜绒毯) sits on a placed leaf's midrib, never in the air.
+  - **霜绒毯 rosettes** lie flat: each ring is a little more upright than the last, overlapping the
+    one inside it, not lifted off it (the lifted, re-tilted rings read as an exploded rosette). A leaf
+    that cannot fit is turned or shrunk, and never stood up. The leaf bake also writes the card's
+    edge (`rim` in the extras: 48 points up the left edge to the tip and down the right).
+  - **Dew glints** (霜绒毯): no dew beads on the midrib any more (they read as floating). Instead tiny
+    droplets sit on the edge hairs: `glints` from the generator, points on each placed leaf's rim,
+    each within 0.3 mm of it. They are drawn as small points that flash as the sun, the camera and
+    each drop's own phase line up (`glintMat` in flora-view.js), so the fringe twinkles in sunlight.
   - **盐窗囊 roots**: besides the taproot down the crack, every pod has 3–6 fibres of its own from
     its foot, creeping out half buried and then down. The viewer's ground sits at the pods' feet
     (`ground` in the species).
@@ -187,6 +194,38 @@ The first one is 风梳木 (`windHarp`).
     `saltWindow` → pod, `frostWeave` → leaf and stem, `tidalVane` → fan, `windHarp` → trunk and
     leaf.
 - When the files are missing, as in a public checkout, the viewer falls back to the generator.
+
+### Ground and creatures (`design/vesper/ground/`, `design/vesper/fauna/`)
+
+Not plants, so not generated: the uploads are baked once and shown as they are. The tab is now
+**生物与地表资产**, its list grouped 植物 / 生物 / 地表. The entries live in
+`src/vesper/viewer/ground-assets.js` (`EXTRAS`); they take the same panel as a plant (seed, sliders,
+toggles) and `flora.show(id)` hands them to their own `build`.
+
+- **石块** (`ground/rocks/rocks.glb`): the 21 stones of the scan, each its own mesh
+  (`rockNN_LOD0` / `_LOD1`, about 72k / 21k triangles in all), foot on y = 0 and centred, one
+  shared 2K basecolor + normal. By default a seeded scatter of 28 (12 of the shapes, the bigger ones
+  rarer, half sunk, nestled, none through another); 陈列全部 21 块 lays them all out in rows.
+  The bake cleans the tripo scan, which has inward faces, inner sheets and pinholes:
+  1. `clean_scan`: a voxel inside/outside test turns inward faces round and drops inner sheets;
+  2. `weld` (a KD-tree, 1e-5) joins the split vertices;
+  3. `fill_holes`: boundary loops (figure-eights split) are fanned shut with new vertices carrying
+     one uv from the face beside them;
+  4. all normals become the smooth welded ones, pointing out;
+  5. LOD1 is simplified by meshoptimizer (`tools/vesper/meshopt-simplify.mjs`; quadric
+     decimation tore holes);
+  6. the textures' UV gutters are bled so that no chart edge samples black.
+
+  A few pinholes are left that no loop closes. The rock material (`scanSkin`) is double-sided and
+  keeps the outward normal on back faces, lifting them to a stone tone, so those show as rock, not
+  as dark flecks.
+- **叠甲兽** (`fauna/shellback/shellback.glb`): the skinned eight-legged walker (36 joints), 0.98 m,
+  with its clips (Eight-leg Crawl, idle). The bake keeps the original rig and animations and only
+  shrinks the textures to 2K JPEG. 绕圈行走 walks it on a circle at the speed the feet set (measured
+  from the foot bones, 1.4 cm/s, so they do not slide). One walker is framed on its body and the
+  camera follows it round (`follow`); several are framed on their whole circle.
+- `python3 tools/vesper/bake-ground-asset.py rocks|shellback [--src file.glb] [--out dir]` rebakes
+  either from the upload.
 - Uploading big GLBs as text: `tools/vesper/glb2txt.ps1` (Windows) splits a GLB into Base64 volumes
   under 25 MB, and `tools/vesper/txt2glb.py` joins and checks them.
 

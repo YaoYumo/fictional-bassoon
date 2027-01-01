@@ -363,10 +363,23 @@ def bake_leaf(src, out, width_axis='z', TW=256, TH=2048, SS=2, rows=(20, 8), col
     # keeping leaves from passing through each other
     PU, PV = np.meshgrid([0.1, 0.5, 0.9], np.linspace(0, 1, 7))
     proxy = (surf(PU, PV) - base).reshape(-1, 3)
+    # the outline (where the alpha ends: the silver edge hairs), up one side to the tip and down the
+    # other, for generators that put things on the rim (霜绒毯's tiny drops on the hairs)
+    rim_l, rim_r = [], []
+    cov_rows = np.where((alpha > 0.5).any(1))[0]
+    for vv in np.linspace(0.04, 0.985, 24):
+        row = int(np.clip(vv * TH, cov_rows.min(), cov_rows.max()))
+        cols_on = np.where(alpha[row] > 0.5)[0]
+        if len(cols_on) < 2: continue
+        inset = 1.5 / TW                                   # on the hairs, just inside the cut-out
+        rim_l.append(surf(np.array([cols_on[0] / TW + inset]), np.array([row / TH]))[0] - base)
+        rim_r.append(surf(np.array([(cols_on[-1] + 1) / TW - inset]), np.array([row / TH]))[0] - base)
+    rim = np.array(rim_l + rim_r[::-1])
     g.write(out, extras={'kind': 'vesper-leaf', 'length': float(L), 'source_tris': int(len(I)), 'lod0_tris': int(tris),
                          'width': [round(float(x), 5) for x in width],
                          'axes': {'along': along.round(5).tolist(), 'across': across.round(5).tolist(), 'normal': nrm_up.round(5).tolist()},
                          'proxy': {'cols': 3, 'rows': 7, 'p': proxy.round(4).ravel().tolist()},
+                         'rim': {'n': len(rim), 'p': rim.round(4).ravel().tolist()},
                          'base': 'origin (the stalk end of the blade)', 'v': 'base -> tip'})
     print(f'leaf: {len(I)} tris -> LOD0 {rows[0] * cols[0] * 2}, LOD1 {rows[1] * cols[1] * 2}; length {L:.3f}; texture {TW}x{TH}; {out.stat().st_size / 1e6:.2f} MB')
 

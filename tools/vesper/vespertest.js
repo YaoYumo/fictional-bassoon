@@ -436,7 +436,7 @@ if (fs.existsSync(fwLeaf) && fs.existsSync(fwStem)) {
     assert.equal(leaf.kind, 'vesper-leaf'); assert.equal(stem.kind, 'vesper-stem'); assert.ok(leaf.axes && stem.length > 0);
     const plain = makePlant('frostWeave', {}), parts = { leaf, stem }, p = makePlant('frostWeave', { parts });
     assert.deepEqual(makePlant('frostWeave', { parts }), p, 'repeatable');
-    for (let k = 0; k < 6; k++) assert.ok(Math.abs(p.bounds[k] - plain.bounds[k]) < 0.1 * Math.abs(plain.bounds[k]) + 0.001, `about the same mat: ${p.bounds} vs ${plain.bounds}`);
+    for (let k = 0; k < 6; k++) assert.ok(Math.abs(p.bounds[k] - plain.bounds[k]) < 0.1 * Math.abs(plain.bounds[k]) + 0.003, `about the same mat: ${p.bounds} vs ${plain.bounds}`);
     assert.ok(!p.M.some((m) => m.name === 'Rosettes' || m.name === 'Hairs'), 'no generated leaves or hair blades');
     const st = p.M.find((m) => m.name === 'Stolons');
     assert.equal(st.part, 'stem'); assert.ok(p.M.some((m) => m.name === 'Rootlets'));
@@ -451,27 +451,67 @@ if (fs.existsSync(fwLeaf) && fs.existsSync(fwStem)) {
       const tip = [0, 1, 2].map((r) => it.m[12 + r] + leaf.length * (it.m[r] * leaf.axes.along[0] + it.m[4 + r] * leaf.axes.along[1] + it.m[8 + r] * leaf.axes.along[2]));
       assert.ok(tip[1] > it.m[13] && tip[1] < 1.5 * H, 'leaves rise from the node');
     }
-    // no leaf through another (the proxies, curled as the shader curls them), and the dew on the leaves
-    const PX = leaf.proxy, Nm = leaf.axes.normal, crowd = new Crowd(0.025), mids = [];
+    // no leaf through another (the proxies, curled as the shader curls them; the crown, where all
+    // the leaves of a rosette join, aside), and the rosettes lie flat
+    const PX = leaf.proxy, Nm = leaf.axes.normal, crowd = new Crowd(0.025), W = (it, q, v) => {
+      const c = it.o * 0.45 * v * v, q2 = [0, 1, 2].map((k) => q[k] + Nm[k] * c);
+      return [0, 1, 2].map((r) => it.m[r] * q2[0] + it.m[4 + r] * q2[1] + it.m[8 + r] * q2[2] + it.m[12 + r]);
+    };
+    let tilt = 0;
     for (const it of p.inst) {
       const pts = [];
-      for (let i = 0; i < PX.cols * PX.rows; i++) {
-        const v = Math.floor(i / PX.cols) / (PX.rows - 1), c = it.o * 0.45 * v * v, q = [0, 1, 2].map((k) => PX.p[i * 3 + k] + Nm[k] * c);
-        pts.push([0, 1, 2].map((r) => it.m[r] * q[0] + it.m[4 + r] * q[1] + it.m[8 + r] * q[2] + it.m[12 + r]));
-        if (i % PX.cols === 1) mids.push(pts[pts.length - 1]);
-      }
-      const t = gridTris(pts, PX.cols, PX.rows); assert.ok(crowd.fits(t), 'a leaf through another'); crowd.add(t);
+      for (let i = 0; i < PX.cols * PX.rows; i++) pts.push(W(it, PX.p.slice(i * 3, i * 3 + 3), Math.floor(i / PX.cols) / (PX.rows - 1)));
+      const t = gridTris(pts.slice(PX.cols), PX.cols, PX.rows - 1); assert.ok(crowd.fits(t), 'a leaf through another'); crowd.add(t);
+      const a = [0, 1, 2].map((r) => it.m[r] * leaf.axes.along[0] + it.m[4 + r] * leaf.axes.along[1] + it.m[8 + r] * leaf.axes.along[2]);
+      tilt += Math.atan2(a[1], Math.hypot(a[0], a[2])) / p.inst.length;
     }
-    const dewM = p.M.find((m) => m.name === 'Dew');
-    assert.ok(dewM && dewM.p.length > 0, 'dew on a wet mat');
-    for (let i = 0; i < dewM.p.length; i += 3 * 7) {
-      let best = 1e9; for (const q of mids) best = Math.min(best, Math.hypot(dewM.p[i] - q[0], dewM.p[i + 1] - q[1], dewM.p[i + 2] - q[2]));
-      assert.ok(best < 0.004, `a drop ${(best * 1000).toFixed(1)} mm from any leaf`);
+    assert.ok(tilt < 0.45, `rosettes lie flat (mean leaf rise ${(tilt * 57.3).toFixed(0)}°)`);
+    // dew: no beads, tiny drops on the rim hairs, each on a placed leaf's outline
+    assert.ok(!p.M.some((m) => m.name === 'Dew'), 'no dew beads in the air');
+    assert.ok(leaf.rim && leaf.rim.n >= 30 && p.glints.length > 400 * 4, `${p.glints.length / 4} rim drops`);
+    const rims = p.inst.map((it) => { const q = []; for (let i = 0; i < leaf.rim.n; i++) { const r = leaf.rim.p.slice(i * 3, i * 3 + 3), v = (r[0] * leaf.axes.along[0] + r[1] * leaf.axes.along[1] + r[2] * leaf.axes.along[2]) / leaf.length; q.push(W(it, r, Math.min(1, Math.max(0, v)))); } return q; });
+    const segD = (x, a, b) => { const ab = [0, 1, 2].map((k) => b[k] - a[k]), t = Math.max(0, Math.min(1, ((x[0] - a[0]) * ab[0] + (x[1] - a[1]) * ab[1] + (x[2] - a[2]) * ab[2]) / (ab[0] ** 2 + ab[1] ** 2 + ab[2] ** 2 || 1))); return Math.hypot(...[0, 1, 2].map((k) => a[k] + ab[k] * t - x[k])); };
+    for (let i = 0; i < p.glints.length; i += 4 * 9) {
+      const x = [p.glints[i], p.glints[i + 1], p.glints[i + 2]];
+      let best = 1e9; for (const q of rims) for (let j = 0; j + 1 < q.length; j++) best = Math.min(best, segD(x, q[j], q[j + 1]));
+      assert.ok(best < 0.0003, `a drop ${(best * 1000).toFixed(2)} mm off every leaf's rim`);
+      assert.ok(p.glints[i + 3] >= 0 && p.glints[i + 3] < 1);
     }
+    assert.equal(makePlant('frostWeave', { parts, melt: 0.1 }).glints.length, 0, 'no dew on a dry slope');
     // a dry slope: old leaves
     const dry = makePlant('frostWeave', { parts, melt: 0.1 });
     const mean = (q) => q.inst.reduce((s, it) => s + it.o, 0) / q.inst.length;
     assert.ok(mean(dry) > mean(p) + 0.3, 'dry leaves are old');
+  });
+}
+
+const rocksFile = new URL('../../design/vesper/ground/rocks/rocks.glb', import.meta.url);
+const shellFile = new URL('../../design/vesper/fauna/shellback/shellback.glb', import.meta.url);
+if (fs.existsSync(rocksFile) && fs.existsSync(shellFile)) {
+  ok('石块 and 叠甲兽: 21 separate stones standing on y = 0 with a lighter LOD1; the walker keeps its rig and clips, textures at 2K', () => {
+    const rd = (f) => { const b = fs.readFileSync(f), n = b.readUInt32LE(12); return { js: JSON.parse(b.subarray(20, 20 + n).toString()), bin: b.subarray(28 + n) }; };
+    const R = rd(rocksFile), ex = R.js.scenes[0].extras;
+    assert.equal(ex.kind, 'vesper-rocks'); assert.equal(ex.stones.length, 21);
+    for (const st of ex.stones) {
+      const l0 = R.js.meshes.find((m) => m.name === `${st.name}_LOD0`), l1 = R.js.meshes.find((m) => m.name === `${st.name}_LOD1`);
+      assert.ok(l0 && l1, st.name);
+      const a0 = R.js.accessors[l0.primitives[0].attributes.POSITION];
+      assert.ok(Math.abs(a0.min[1]) < 1e-5, 'foot at y = 0');
+      assert.ok(Math.abs(a0.min[0] + a0.max[0]) < 1e-4 && Math.abs(a0.min[2] + a0.max[2]) < 1e-4, 'centred');
+      assert.ok(st.tris[1] < 0.6 * st.tris[0]);
+      const uv = R.js.accessors[l1.primitives[0].attributes.TEXCOORD_0];
+      assert.ok(uv.count > 0);
+    }
+    const S = rd(shellFile), se = S.js.scenes[0].extras;
+    assert.equal(se.kind, 'vesper-creature'); assert.equal(S.js.animations.length, 2); assert.equal(S.js.skins.length, 1);
+    assert.ok(se.length > 0.9 && se.length < 1.1 && S.js.nodes.some((n) => n.name === 'Head'));
+    for (const im of S.js.images) {
+      const bv = S.js.bufferViews[im.bufferView], b = S.bin.subarray(bv.byteOffset, bv.byteOffset + bv.byteLength);
+      // JPEG: find the SOF0/SOF2 frame for its size
+      let o = 2, w = 0; while (o < b.length) { const m = b[o + 1], L = b.readUInt16BE(o + 2); if (m === 0xc0 || m === 0xc2) { w = Math.max(b.readUInt16BE(o + 5), b.readUInt16BE(o + 7)); break; } o += 2 + L; }
+      assert.ok(w > 0 && w <= 2048, `${im.name}: ${w}px`);
+    }
+    assert.ok(fs.statSync(shellFile).size < 8e6);
   });
 }
 

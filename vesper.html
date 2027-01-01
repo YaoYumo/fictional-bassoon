@@ -55,6 +55,7 @@
     .species { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-bottom: 8px; }
     .species .btn { text-align: left; padding: 6px 8px; }
     .species .btn small { display: block; color: var(--dim); font-size: 11px; }
+    .species .grp { grid-column: 1 / -1; color: var(--dim); font-size: 11px; margin: 2px 0 -2px; letter-spacing: 0.1em; }
     .seeds { display: flex; flex-wrap: wrap; gap: 4px; margin: 4px 0 8px; }
     .seeds .btn { padding: 3px 8px; font-size: 12px; }
     .stats { color: var(--dim); font-size: 12px; margin-top: 8px; font-variant-numeric: tabular-nums; }
@@ -75,7 +76,7 @@
   <header class="panel">
     <h1>潮痕<small>Vesper</small></h1>
     <div class="facts" id="facts"></div>
-    <div class="tabs"><button id="tab-planet" class="on">星球</button><button id="tab-flora">植物</button></div>
+    <div class="tabs"><button id="tab-planet" class="on">星球</button><button id="tab-flora">生物与地表资产</button></div>
   </header>
 
   <aside class="panel" id="planet-panel">

@@ -7,6 +7,7 @@ import * as THREE from 'three';
 import { Orbit } from './orbit.js';
 import { PlanetView, TINTS } from './planet-view.js';
 import { FloraView } from './flora-view.js';
+import { EXTRAS } from './ground-assets.js';
 import { VolumeClouds } from './volume-clouds.js';
 import { TerrainTiles } from './terrain-tiles.js';
 import { DischargeArcs } from './discharge-arcs.js';
@@ -24,7 +25,7 @@ const ABOUT = {
   frostWeave: ['雪线下缘与融水沟', '匍匐茎沿融水沟分枝；有融水处叶面酒红，干坡灰白卷曲。'],
   saltWindow: ['盐壳裂隙', '只有顶端的琥珀色薄窗让光进去；渗水段饱满，旧水路干瘪。'],
 };
-const TOGGLES = { roots: '根系', dew: '露水 / 水膜', hairs: '银毛', model: '用原模型树干（对比）' };
+const TOGGLES = { roots: '根系', dew: '露水 / 水膜', hairs: '银毛', model: '用原模型树干（对比）', walk: '绕圈行走（按步幅前进）', layout: '陈列全部 21 块（原模型排列）' };
 
 const canvas = $('view');
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, stencil: true, powerPreference: 'high-performance' });
@@ -200,19 +201,27 @@ canvas.addEventListener('click', (e) => {
   if (dir) showReadout(dir); else { U.pickOn.value = 0; $('readout').style.display = 'none'; }
 });
 
-// ---------------------------------------------------------------- plants
+// ---------------------------------------------------------------- creatures and ground assets
+// the five plants (generators), the creatures and the ground assets (ground-assets.js), one panel
+const CATALOG = { ...FLORA, ...EXTRAS };
+const GROUPS = [['植物', Object.values(FLORA)], ['生物', Object.values(EXTRAS).filter((e) => e.kind === 'fauna')], ['地表', Object.values(EXTRAS).filter((e) => e.kind === 'ground')]];
 const state = { id: 'copperCoil', opts: {} };
-for (const sp of Object.values(FLORA)) {
-  const b = document.createElement('button'); b.className = 'btn'; b.dataset.id = sp.id;
-  b.innerHTML = `<i class="sw" style="background:${TINTS[sp.id]}; margin-right:5px"></i>${sp.zh}<small>${sp.en}</small>`;
-  b.addEventListener('click', () => selectSpecies(sp.id));
-  $('species').appendChild(b);
+for (const [title, list] of GROUPS) {
+  if (!list.length) continue;
+  const h = document.createElement('div'); h.className = 'grp'; h.textContent = title; $('species').appendChild(h);
+  for (const sp of list) {
+    const b = document.createElement('button'); b.className = 'btn'; b.dataset.id = sp.id;
+    b.innerHTML = `<i class="sw" style="background:${TINTS[sp.id] ?? sp.tint}; margin-right:5px"></i>${sp.zh}<small>${sp.en}</small>`;
+    b.addEventListener('click', () => selectSpecies(sp.id));
+    $('species').appendChild(b);
+  }
 }
 function selectSpecies(id) {
-  state.id = id; state.opts = { ...FLORA[id].defaults };
-  for (const b of $('species').children) b.classList.toggle('on', b.dataset.id === id);
-  const sp = FLORA[id], [where, how] = ABOUT[id];
-  const size = meta.species.find((s) => s.id === id).size;
+  state.id = id; state.opts = { ...CATALOG[id].defaults };
+  for (const b of $('species').querySelectorAll('.btn')) b.classList.toggle('on', b.dataset.id === id);
+  const sp = CATALOG[id], [where, how] = ABOUT[id] ?? sp.about;
+  const size = meta.species.find((s) => s.id === id)?.size ?? sp.size;
+  $('to-planet').style.display = FLORA[id] ? '' : 'none';
   const cm = (m) => m >= 1 ? `${m} m` : `${Math.round(m * 100)} cm`;
   $('flora-desc').innerHTML = `<b>${sp.zh}</b> ${sp.en} · ${cm(size[0])}–${cm(size[1])}<br><span class="note">生境：${where}</span><br>${how}`;
   // seeds
@@ -244,7 +253,7 @@ function selectSpecies(id) {
     $('toggles').appendChild(row);
   };
   for (const [key, text] of Object.entries(TOGGLES)) if (key in sp.defaults) add(key, text, sp.defaults[key], (v) => { state.opts[key] = v; });
-  add('lod', '轻量版本（游戏远处用的 LOD）', false, (v) => { state.opts.lod = v ? 1 : 0; });
+  if (!sp.noLod) add('lod', '轻量版本（游戏远处用的 LOD）', false, (v) => { state.opts.lod = v ? 1 : 0; });
   rebuild(false, true);
   if (mode === 'flora') location.replace(`#flora=${id}`);
 }
@@ -259,11 +268,13 @@ function rebuild(debounce = false, reframe = false) {
       if (!p) return;
       const { centre, size } = { centre: flora.centre, size: flora.size };
       if (reframe || Math.abs(size - lastSize) > 0.35 * lastSize) {
-        plantOrbit.frame(centre, size * 2.8, size * 0.35, size * 7);
-        if (reframe) { plantOrbit.distance = size * 2.8; plantOrbit.target.copy(centre); }
+        const far = size * (p.view ?? 2.8);   // a flat spread of stones wants the camera closer than a plant's box
+        plantOrbit.frame(centre, far, size * 0.35, size * 7);
+        if (reframe) { plantOrbit.distance = far; plantOrbit.target.copy(centre); }
         lastSize = size;
       }
       const h = p.bounds[4], tall = h >= 1 ? `${h.toFixed(2)} m` : `${(h * 100).toFixed(1)} cm`;
+      if (p.extra) { $('flora-stats').textContent = `种子 ${p.config.seed} · ${p.note} · 高 ${tall} · ${fmt(p.tri)} 个三角形 · 原模型（design/vesper/${p.species.kind === 'fauna' ? 'fauna' : 'ground'}/${state.id}/）`; return; }
       $('flora-stats').textContent = `种子 ${p.config.seed} · 高 ${tall} · ${fmt(p.tri)} 个三角形 · ${p.asset ? `${p.generated ? '程序化树干' : '原模型树干'} · ${p.leaves} 片叶` : p.parts ? `手工部件 + 程序生成 · ${p.M.length} 个网格` : `${p.M.length} 个网格`} · 生成 ${fmt(p.ms)} ms`;
     } catch (e) {
       $('flora-stats').textContent = '生成失败：' + e.message; console.error(e);
@@ -272,7 +283,7 @@ function rebuild(debounce = false, reframe = false) {
 }
 $('glb').addEventListener('click', () => {
   const bytes = flora.glb();
-  if (!bytes) { if (flora.plant?.asset || flora.plant?.parts) $('flora-stats').textContent = `手工资产版：原始和烘焙后的 GLB 在 design/vesper/flora/${state.id}/`; return; }
+  if (!bytes) { if (flora.plant?.extra) $('flora-stats').textContent = `原模型：design/vesper/${flora.plant.species.kind === 'fauna' ? 'fauna' : 'ground'}/${state.id}/`; else if (flora.plant?.asset || flora.plant?.parts) $('flora-stats').textContent = `手工资产版：原始和烘焙后的 GLB 在 design/vesper/flora/${state.id}/`; return; }
   const a = document.createElement('a');
   a.href = URL.createObjectURL(new Blob([bytes], { type: 'model/gltf-binary' }));
   a.download = `vesper-${state.id}-${state.opts.seed}.glb`; a.click();
@@ -298,7 +309,7 @@ function setMode(m) {
 $('tab-planet').addEventListener('click', () => setMode('planet'));
 $('tab-flora').addEventListener('click', () => setMode('flora'));
 const hash = /^#flora=(\w+)/.exec(location.hash);
-selectSpecies(hash && FLORA[hash[1]] ? hash[1] : 'copperCoil');
+selectSpecies(hash && CATALOG[hash[1]] ? hash[1] : 'copperCoil');
 setMode(hash ? 'flora' : 'planet');
 
 // ---------------------------------------------------------------- loop
@@ -375,6 +386,11 @@ renderer.setAnimationLoop(() => {
     vol.render(planet.camera, va, tiles);
     placeLabels();
   } else {
+    if (flora.follow) {
+      // a lone walker: the camera keeps its offset and goes along (first frame: from the framed centre to it)
+      const p = flora.follow(), d = p.clone().sub(flora.followLast ?? flora.centre);
+      plantOrbit.target.add(d); plantOrbit.goal.target.add(d); flora.followLast = p.clone();
+    }
     plantOrbit.update(dt);
     renderer.shadowMap.enabled = true;
     flora.render();
