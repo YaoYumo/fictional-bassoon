@@ -264,7 +264,7 @@ function rebuild(debounce = false, reframe = false) {
         lastSize = size;
       }
       const h = p.bounds[4], tall = h >= 1 ? `${h.toFixed(2)} m` : `${(h * 100).toFixed(1)} cm`;
-      $('flora-stats').textContent = `种子 ${p.config.seed} · 高 ${tall} · ${fmt(p.tri)} 个三角形 · ${p.asset ? `${p.generated ? '程序化树干' : '原模型树干'} · ${p.leaves} 片叶` : `${p.M.length} 个网格`} · 生成 ${fmt(p.ms)} ms`;
+      $('flora-stats').textContent = `种子 ${p.config.seed} · 高 ${tall} · ${fmt(p.tri)} 个三角形 · ${p.asset ? `${p.generated ? '程序化树干' : '原模型树干'} · ${p.leaves} 片叶` : p.parts ? `手工部件 + 程序生成 · ${p.M.length} 个网格` : `${p.M.length} 个网格`} · 生成 ${fmt(p.ms)} ms`;
     } catch (e) {
       $('flora-stats').textContent = '生成失败：' + e.message; console.error(e);
     } finally { $('busy').style.display = 'none'; }
@@ -272,7 +272,7 @@ function rebuild(debounce = false, reframe = false) {
 }
 $('glb').addEventListener('click', () => {
   const bytes = flora.glb();
-  if (!bytes) { if (flora.plant?.asset) $('flora-stats').textContent = `手工资产版：原始和烘焙后的 GLB 在 design/vesper/flora/${state.id}/`; return; }
+  if (!bytes) { if (flora.plant?.asset || flora.plant?.parts) $('flora-stats').textContent = `手工资产版：原始和烘焙后的 GLB 在 design/vesper/flora/${state.id}/`; return; }
   const a = document.createElement('a');
   a.href = URL.createObjectURL(new Blob([bytes], { type: 'model/gltf-binary' }));
   a.download = `vesper-${state.id}-${state.opts.seed}.glb`; a.click();

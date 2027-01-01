@@ -106,7 +106,7 @@ export function finish(M, target, extra = {}) {
     for (const key of ['p', 'n', 'rgb', 'uv']) m[key] = Float32Array.from(m[key]);
     m.idx = (m.p.length / 3 > 65535 ? Uint32Array : Uint16Array).from(m.idx);
   }
-  return { M, bounds, tri, target, ...extra };
+  return { M, bounds, tri, target, scale: fac * 0.01, ...extra };   // scale: authored cm -> output m
 }
 
 // Dew: small flattened beads in a local frame [W across, U normal, A along].

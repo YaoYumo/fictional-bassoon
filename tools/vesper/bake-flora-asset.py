@@ -95,15 +95,50 @@ def smooth1(a, k=2):
 
 
 # ----------------------------------------------------------------------------- leaf
-def leaf_frame(P, width_axis):
-    """Centre curve of a ribbon: a principal curve in the plane across `width_axis`, then a twist and
-    centre per station from the cross-sections. Returns a function frame(s) and the arc length."""
+def skeleton_curve(Q, I, K=72):
+    """Centre line of a blade seen edge-on, coils included: the longest path through the skeleton of
+    its silhouette. (A principal curve cuts across a coil.)"""
+    from PIL import ImageDraw
+    from skimage.morphology import skeletonize
+    lo = Q.min(0); ext = (Q.max(0) - lo).max(); px = ext / 900
+    W, H = (np.ceil((Q.max(0) - lo) / px) + 8).astype(int)
+    im = Image.new('1', (int(W), int(H)), 0); dr = ImageDraw.Draw(im)
+    G = (Q - lo) / px + 4
+    for t in I: dr.polygon([tuple(G[t[0]]), tuple(G[t[1]]), tuple(G[t[2]])], fill=1)
+    mask = ndimage.binary_closing(np.asarray(im, bool), iterations=2)
+    sk = skeletonize(mask)
+    ys, xs = np.nonzero(sk); n = len(xs); idx = -np.ones(sk.shape, int); idx[ys, xs] = np.arange(n)
+    rows, cols, w = [], [], []
+    for dy in (-1, 0, 1):
+        for dx in (-1, 0, 1):
+            if dx == dy == 0: continue
+            yy, xx = ys + dy, xs + dx; ok = (yy >= 0) & (xx >= 0) & (yy < sk.shape[0]) & (xx < sk.shape[1])
+            j = np.full(n, -1); j[ok] = idx[yy[ok], xx[ok]]; ok &= j >= 0
+            rows += list(np.nonzero(ok)[0]); cols += list(j[ok]); w += [np.hypot(dx, dy)] * int(ok.sum())
+    Gs = sparse.csr_matrix((w, (rows, cols)), shape=(n, n))
+    d0 = dijkstra(Gs, indices=0); d0[~np.isfinite(d0)] = -1; a = int(d0.argmax())
+    da, pred = dijkstra(Gs, indices=a, return_predecessors=True); da[~np.isfinite(da)] = -1; b = int(da.argmax())
+    path = [b]
+    while path[-1] != a: path.append(pred[path[-1]])
+    pts = np.stack([xs[path], ys[path]], 1).astype(float)
+    pts = (pts + 0.5 - 4) * px + lo
+    pts = smooth1(pts, 6)
+    cum = np.concatenate([[0], np.cumsum(np.linalg.norm(np.diff(pts, axis=0), axis=1))])
+    return np.array([np.interp(np.linspace(0, cum[-1], K), cum, pts[:, j]) for j in range(2)]).T
+
+
+def leaf_frame(P, width_axis, I=None, curve='principal'):
+    """Centre curve of a ribbon: a principal curve (or, for coiled blades, the skeleton of the
+    silhouette) in the plane across `width_axis`, then a twist and centre per station from the
+    cross-sections. Returns a function frame(s) and the arc length."""
     wa = np.zeros(3); wa['xyz'.index(width_axis)] = 1
     e1 = np.cross(wa, [0, 1, 0] if width_axis != 'y' else [1, 0, 0]); e1 = norm(e1); e2 = np.cross(wa, e1)
     Q = np.stack([P @ e1, P @ e2], 1)                      # the blade seen down its width
     c = Q.mean(0); a = np.linalg.svd(Q - c, full_matrices=False)[2][0]
     t = (Q - c) @ a; K = 24
     C = c + np.linspace(t.min(), t.max(), K)[:, None] * a
+    coiled = curve == 'skeleton'
+    if coiled: C = skeleton_curve(Q, I); K = len(C)
 
     def project(X, C):
         A, AB = C[:-1], np.diff(C, axis=0); L2 = (AB ** 2).sum(1)
@@ -112,7 +147,7 @@ def leaf_frame(P, width_axis):
         seg = np.sqrt(L2); cum = np.concatenate([[0], np.cumsum(seg)])
         return cum[k] + tt[np.arange(len(X)), k] * seg[k], cum[-1]
 
-    for _ in range(10):
+    for _ in range(0 if coiled else 10):
         s, L = project(Q, C); u = s / L
         C = np.array([(Q * (w := np.exp(-((u - k / (K - 1)) * (K - 1) / 1.5) ** 2))[:, None]).sum(0) / w.sum() for k in range(K)])
         C = smooth1(C, 1)
@@ -123,13 +158,14 @@ def leaf_frame(P, width_axis):
     # extend both ends to the farthest vertices along the end tangents
     for end in (0, -1):
         d = norm(C[end] - C[end + (1 if end == 0 else -1)])
-        far = ((Q - C[end]) @ d).max()
+        near = np.linalg.norm(Q - C[end], axis=1) < (0.05 if coiled else 1e9) * np.ptp(Q, 0).max()
+        far = ((Q[near] - C[end]) @ d).max()
         if far > 0: C[end] = C[end] + d * far
     # dense curve
     cum = np.concatenate([[0], np.cumsum(np.linalg.norm(np.diff(C, axis=0), axis=1))])
-    M = 96; sd = np.linspace(0, cum[-1], M)
+    M = 192 if coiled else 96; sd = np.linspace(0, cum[-1], M)
     Cd = np.array([np.interp(sd, cum, C[:, j]) for j in range(2)]).T
-    Cd = smooth1(Cd, 3)
+    Cd = smooth1(Cd, 1 if coiled else 3)
     cum = np.concatenate([[0], np.cumsum(np.linalg.norm(np.diff(Cd, axis=0), axis=1))]); L = cum[-1]
     sd = np.linspace(0, L, M); Cd = np.array([np.interp(sd, cum, Cd[:, j]) for j in range(2)]).T
     s, _ = project(Q, Cd)
@@ -142,7 +178,10 @@ def leaf_frame(P, width_axis):
     for k in range(M):
         wgt = np.exp(-((s - sd[k]) / (L / M * 2.5)) ** 2)
         if wgt.sum() < 1e-6: wgt = np.exp(-((s - sd[k]) / (L / M * 8)) ** 2)
-        m0 = np.array([(aa * wgt).sum(), (bb * wgt).sum()]) / wgt.sum(); cen[k] = m0
+        m0 = np.array([(aa * wgt).sum(), (bb * wgt).sum()]) / wgt.sum()
+        if coiled:   # the middle of the section's extent: a vertex mean follows the mesh density instead
+            near = wgt > 0.3 * wgt.max(); m0[1] = (np.percentile(bb[near], 2) + np.percentile(bb[near], 98)) / 2
+        cen[k] = m0
         X = np.stack([aa - m0[0], bb - m0[1]], 1) * np.sqrt(wgt)[:, None]
         v = np.linalg.eigh(X.T @ X)[1][:, 1]
         th[k] = np.arctan2(v[0], v[1])                    # 0 = straight along the width axis
@@ -150,7 +189,8 @@ def leaf_frame(P, width_axis):
     for k in range(1, M):                                 # keep it continuous
         while th[k] - th[k - 1] > np.pi / 2: th[k] -= np.pi
         while th[k] - th[k - 1] < -np.pi / 2: th[k] += np.pi
-    th = smooth1(th, 6); cen = smooth1(cen, 6)
+    ks = 6 * (M // 96) ** 2                                # the same smoothing length for denser stations
+    th = smooth1(th, ks); cen = smooth1(cen, ks)
 
     def frame(sq):
         """3D centre, tangent, width dir, thickness dir at arc lengths sq."""
@@ -193,17 +233,19 @@ def raster(tris_xy, attrs, depth, W, H, keep_max):
     return buf, tid, np.isfinite(zb)
 
 
-def bake_leaf(src, out, width_axis='z', TW=256, TH=2048, SS=2, rows=(20, 8), cols=(4, 2)):
+def bake_leaf(src, out, width_axis='z', TW=256, TH=2048, SS=2, rows=(20, 8), cols=(4, 2), curve='principal', base_end='top', face='front'):
     m = load_mesh(src); P, Nv, UV, I = m['P'], m['N'], m['UV'], m['I']
-    frame, L, s = leaf_frame(P, width_axis)
+    frame, L, s = leaf_frame(P, width_axis, I, curve)
     C0, _, _, _ = frame([0.0]); C1, _, _, _ = frame([L])
-    flip = C0[0, 1] < C1[0, 1]                             # v = 0 at the base: the upper end, where it hangs from
+    # v = 0 at the base: the upper end, where it hangs from ('top'), or the end with the least x ('-x')
+    flip = C0[0, 1] < C1[0, 1] if base_end == 'top' else C0[0, 0] > C1[0, 0]
     if flip:
         f0 = frame; frame = lambda sq: (lambda r: (r[0], -r[1], -r[2], r[3]))(f0(L - np.asarray(sq))); s = L - s
     Cw, Tw, Ww, Dw = frame(s)
     q = P - Cw; w = (q * Ww).sum(1); d = (q * Dw).sum(1)
     # width and camber per station
     M = 64; sd = np.linspace(0, L, M); wlo = np.zeros(M); whi = np.zeros(M); cam = np.zeros((M, 3))
+    kw = 2 if curve != 'skeleton' else 4
     for k in range(M):
         sel = np.abs(s - sd[k]) < L / M * 1.5
         if sel.sum() < 6: sel = np.argsort(np.abs(s - sd[k]))[:12]
@@ -212,7 +254,7 @@ def bake_leaf(src, out, width_axis='z', TW=256, TH=2048, SS=2, rows=(20, 8), col
         cam[k] = np.linalg.lstsq(A, d[sel], rcond=None)[0]
     # an envelope: never narrower than the neighbours (the knobs), a hair of margin
     wlo = ndimage.minimum_filter1d(wlo, 3); whi = ndimage.maximum_filter1d(whi, 3)
-    pad = 0.03 * (whi - wlo).max(); wlo = smooth1(wlo, 2) - pad; whi = smooth1(whi, 2) + pad
+    pad = 0.03 * (whi - wlo).max(); wlo = smooth1(wlo, kw) - pad; whi = smooth1(whi, kw) + pad
     cam = smooth1(cam, 4)
 
     def surf(u, v):
@@ -250,8 +292,9 @@ def bake_leaf(src, out, width_axis='z', TW=256, TH=2048, SS=2, rows=(20, 8), col
         result[side] = dict(cov=cov, bc=sample(tex['baseColorTexture'], uvs), rm=sample(tex['metallicRoughnessTexture'], uvs), n=tn)
     f, b = result['front'], result['back']
     cov = f['cov'] | b['cov']
-    # one texture for both faces: the front where the front has it, else the back
-    pick = f['cov'][..., None]
+    # one texture for both faces: the preferred face where it has it, else the other
+    # (铜卷叶's model carries its grooves over more of the blade on the back)
+    pick = f['cov'][..., None] if face == 'front' else ~b['cov'][..., None]
     bc = np.where(pick, f['bc'], b['bc']); rm = np.where(pick, f['rm'], b['rm']); n = np.where(pick, f['n'], b['n'])
     cov = ndimage.binary_closing(cov, iterations=2)
     bc, rm, n = fill_empty(bc, cov), fill_empty(rm, cov), fill_empty(n, cov)
@@ -297,7 +340,11 @@ def bake_leaf(src, out, width_axis='z', TW=256, TH=2048, SS=2, rows=(20, 8), col
         if (fn * Ng.reshape(-1, 3)[I2[:, 0]]).sum() < 0: I2 = I2[:, [0, 2, 1]]
         g.mesh(f'leaf_LOD{lod}', Pg.reshape(-1, 3), Ng.reshape(-1, 3), np.stack([gu, gv], 2).reshape(-1, 2), I2, mat, T=Tg.reshape(-1, 4))
         tris = tris or len(I2)
+    # the outline's width along the blade (fractions of its length), for generators that bend the card themselves
+    prof = np.linspace(0, L, 33)
+    width = (np.interp(prof, sd, whi) - np.interp(prof, sd, wlo)) / L
     g.write(out, extras={'kind': 'vesper-leaf', 'length': float(L), 'source_tris': int(len(I)), 'lod0_tris': int(tris),
+                         'width': [round(float(x), 5) for x in width],
                          'base': 'origin (the upper end, where the blade hangs from)', 'v': 'base -> tip'})
     print(f'leaf: {len(I)} tris -> LOD0 {rows[0] * cols[0] * 2}, LOD1 {rows[1] * cols[1] * 2}; length {L:.3f}; texture {TW}x{TH}; {out.stat().st_size / 1e6:.2f} MB')
 
@@ -595,16 +642,121 @@ def bake_shape(src, out):
           f"twist {b['twist']:.2f} turns/unit, bark {b['size'][0]}x{b['size'][1]} per {b['tile']:.3f} of trunk")
 
 
+# ----------------------------------------------------------------------------- pod
+def bake_pod(src, out, TW=1024, TH=512, SS=2, grid=((48, 32), (18, 12))):
+    """A closed, roughly egg-shaped part (盐窗囊's pod) -> a displaced sphere grid with the high-poly
+    baked onto it. The map is spherical about the part's centre with the poles on its sides (+-z), so
+    the window at the top and the base lie on the equator; the outermost surface along each ray wins."""
+    m = load_mesh(src); P, Nv, UV, I = m['P'], m['N'], m['UV'], m['I']
+    lo, hi = P.min(0), P.max(0); c = (lo + hi) / 2
+    base = np.array([c[0], lo[1], c[2]])
+    d = P - c; r = np.linalg.norm(d, axis=1)
+    lon = np.arctan2(d[:, 1], d[:, 0]); lat = np.arcsin(np.clip(d[:, 2] / np.maximum(r, 1e-9), -1, 1))
+    u = (lon + np.pi) / (2 * np.pi); v = (np.pi / 2 - lat) / np.pi
+    BW, BH = TW * SS, TH * SS
+    tu = u[I].copy(); cross = tu.max(1) - tu.min(1) > 0.5
+    tu[cross] = np.where(tu[cross] < 0.5, tu[cross] + 1, tu[cross])          # seam: unwrap to the right
+    xy = np.stack([tu * BW, v[I] * BH], 2)
+    xy = np.concatenate([xy, xy[cross] - [BW, 0]])                          # and the copy that wraps to the left
+    attrs = np.concatenate([UV, Nv, r[:, None]], 1)[I]; attrs = np.concatenate([attrs, attrs[cross]])
+    depth = r[I]; depth = np.concatenate([depth, depth[cross]])
+    buf, tid, cov = raster(xy, attrs, depth, BW, BH, True)
+    # the pole caps are pinched: fill what the raster missed from the neighbours
+    uvs = fill_empty(buf[..., :2], cov); nrm = norm(fill_empty(buf[..., 2:5], cov)); R = fill_empty(buf[..., 5], cov)
+    src_tri = np.concatenate([np.arange(len(I)), np.nonzero(cross)[0]])
+    t = src_tri[np.clip(fill_empty(tid[..., None], cov)[..., 0], 0, None)]
+    dPdu, dPdb = tri_frames(P, UV, I)
+    tex = {k: np.asarray(tex_image(m, k).convert('RGB'), np.float32) / 255 for k in ('baseColorTexture', 'normal', 'metallicRoughnessTexture')}
+    nw = from_tangent(sample(tex['normal'], uvs) * 2 - 1, nrm, dPdu[t], dPdb[t])
+
+    # the low surface: the radius map smoothed to what the grid can carry
+    def smoothR(sig):
+        return ndimage.gaussian_filter(R, (sig * BH / BW, sig), mode=('nearest', 'wrap'))
+    Rl = smoothR(BW / grid[0][0] / 2.5)
+    def surf_at(gu, gv, Rm):
+        lo_ = gu * 2 * np.pi - np.pi; la = np.pi / 2 - gv * np.pi
+        dirs = np.stack([np.cos(la) * np.cos(lo_), np.cos(la) * np.sin(lo_), np.sin(la)], -1)
+        x = np.clip(gu * BW - 0.5, 0, BW - 1); y = np.clip(gv * BH - 0.5, 0, BH - 1)
+        rr = ndimage.map_coordinates(Rm, [y.ravel(), x.ravel()], order=1, mode='nearest').reshape(gu.shape)
+        return c + dirs * rr[..., None], dirs
+    gu, gv = np.meshgrid((np.arange(BW) + 0.5) / BW, (np.arange(BH) + 0.5) / BH)
+    S0, dirs = surf_at(gu, gv, Rl)
+    Su = np.roll(S0, -1, 1) - np.roll(S0, 1, 1)
+    Sv = np.concatenate([S0[1:2] - S0[:1], S0[2:] - S0[:-2], S0[-1:] - S0[-2:-1]], 0)
+    Nc = norm(np.cross(Su, Sv)); Nc *= np.sign((Nc * dirs).sum(-1, keepdims=True) + 1e-9)
+    tn = to_tangent(nw, Nc, Su, -Sv); tn[..., 2] = np.abs(tn[..., 2]); tn = norm(tn)
+    def down(a): return a.reshape(TH, SS, TW, SS, -1).mean((1, 3))
+    bc = down(sample(tex['baseColorTexture'], uvs)); rm = down(sample(tex['metallicRoughnessTexture'], uvs)); tn = norm(down(tn))
+    to8 = lambda a: (np.clip(a, 0, 1) * 255 + 0.5).astype(np.uint8)
+    orm = np.stack([np.ones_like(rm[..., 0]), rm[..., 1], np.zeros_like(rm[..., 0])], 2)
+
+    # where the window is: the amber texels, seen from the axis
+    vb = sample(tex['baseColorTexture'], UV)
+    amber = (vb[:, 0] - vb[:, 2] > 0.35) & (vb[:, 1] < 0.65 * vb[:, 0])
+    wdir = (P[amber] - base) * [1, 0, 1]; wdir = norm(wdir.mean(0)) if amber.any() else np.array([0, 0, 1.0])
+    wy = float(np.median(P[amber, 1]) - lo[1]) / float(hi[1] - lo[1]) if amber.any() else 0.8
+    rad = np.linalg.norm((P - base) * [1, 0, 1], axis=1)
+
+    g = GLBWriter()
+    tb = g.image(enc_jpg(to8(bc), 92), 'image/jpeg', 'pod_basecolor')
+    tnn = g.image(enc_png(to8(tn * 0.5 + 0.5)), 'image/png', 'pod_normal')
+    tr = g.image(enc_jpg(to8(orm), 92), 'image/jpeg', 'pod_orm')
+    mat = g.material({'name': 'pod', 'pbrMetallicRoughness': {'baseColorTexture': {'index': tb}, 'metallicRoughnessTexture': {'index': tr},
+                                                              'metallicFactor': 0.0, 'roughnessFactor': 1.0},
+                      'normalTexture': {'index': tnn}})
+    tris = []
+    for lod, (Cn, Rn) in enumerate(grid):
+        Rg = smoothR(BW / Cn / 2.5)
+        uu = np.linspace(0, 1, Cn + 1); vv = np.linspace(0, 1, Rn + 1)
+        GU, GV = np.meshgrid(uu, vv)
+        Pg, dg = surf_at(GU, GV, Rg)
+        e = 1e-3
+        Su_ = surf_at(GU + e, GV, Rg)[0] - surf_at(GU - e, GV, Rg)[0]
+        Sv_ = surf_at(GU, np.clip(GV + e, 0, 1), Rg)[0] - surf_at(GU, np.clip(GV - e, 0, 1), Rg)[0]
+        Ng = norm(np.cross(Su_, Sv_)); Ng *= np.sign((Ng * dg).sum(-1, keepdims=True) + 1e-9)
+        Ng[0] = [0, 0, 1]; Ng[-1] = [0, 0, -1]                              # the poles
+        Tg = np.concatenate([norm(Su_ + 1e-12), np.ones(Su_.shape[:2] + (1,))], 2)
+        Tg[0, :, :3] = [1, 0, 0]; Tg[-1, :, :3] = [1, 0, 0]
+        bt = np.cross(Ng, Tg[..., :3]); Tg[..., 3] = np.where((bt * -Sv_).sum(-1) >= 0, 1.0, -1.0)
+        idx = []
+        for j in range(Rn):
+            for i in range(Cn):
+                a_ = j * (Cn + 1) + i; b_ = a_ + 1; c_ = a_ + Cn + 1; d_ = c_ + 1
+                if j > 0: idx += [a_, c_, b_]
+                if j < Rn - 1: idx += [b_, c_, d_]
+        I2 = np.array(idx).reshape(-1, 3)
+        Pf = Pg.reshape(-1, 3); p0 = Pf[I2[:, 0]]; fn = np.cross(Pf[I2[:, 1]] - p0, Pf[I2[:, 2]] - p0)
+        if (fn * Ng.reshape(-1, 3)[I2[:, 0]]).sum() < 0: I2 = I2[:, [0, 2, 1]]
+        g.mesh(f'pod_LOD{lod}', Pf - base, Ng.reshape(-1, 3), np.stack([GU, GV], 2).reshape(-1, 2), I2, mat, T=Tg.reshape(-1, 4))
+        tris.append(len(I2))
+    g.write(out, extras={'kind': 'vesper-pod', 'length': float(hi[1] - lo[1]), 'radius': float(np.percentile(rad, 98)),
+                         'window': [round(float(x), 4) for x in wdir], 'window_height': round(wy, 3),
+                         'axis': [0, 1, 0], 'origin': 'the base of the pod', 'source_tris': int(len(I)), 'lod_tris': tris})
+    print(f'pod: {len(I)} tris -> LOD0 {tris[0]}, LOD1 {tris[1]}; window {np.round(wdir, 2)} at {wy:.2f}; texture {TW}x{TH}; {out.stat().st_size / 1e6:.2f} MB')
+
+
+# what each plant is made of, and how its parts are baked
+PLANTS = {
+    # 风梳木: the trunk (measured for the generated one) and a hanging strip
+    'windHarp': {'trunk': True, 'leaf': {'width_axis': 'z'}},
+    # 铜卷叶: only the frond; the generator bends it along its own coiling curve (the rhizome and roots stay generated)
+    'copperCoil': {'leaf': {'width_axis': 'z', 'curve': 'skeleton', 'base_end': '-x', 'face': 'back', 'TW': 256, 'TH': 2048, 'rows': (24, 10), 'cols': (4, 2)}},
+    # 盐窗囊: one pod, instanced by the generator (the taproot, crust and shed leaves stay generated)
+    'saltWindow': {'pod': {}},
+}
+
+
 if __name__ == '__main__':
     ap = argparse.ArgumentParser()
     ap.add_argument('id')
     ap.add_argument('--out', default=None)
-    ap.add_argument('--only', choices=['leaf', 'trunk', 'shape'], default=None)
-    ap.add_argument('--width-axis', default='z')
+    ap.add_argument('--only', choices=['leaf', 'trunk', 'shape', 'pod'], default=None)
     a = ap.parse_args()
     src = ROOT / 'design/vesper/flora-src' / a.id
     out = pathlib.Path(a.out) if a.out else ROOT / 'design/vesper/flora' / a.id
     out.mkdir(parents=True, exist_ok=True)
-    if a.only in (None, 'leaf'): bake_leaf(src / 'leaf.glb', out / 'leaf.glb', a.width_axis)
-    if a.only in (None, 'trunk'): bake_trunk(src / 'trunk.glb', out / 'trunk.glb', out / 'attach.json')
-    if a.only in (None, 'shape'): bake_shape(src / 'trunk.glb', out)
+    plan = PLANTS[a.id]
+    if 'leaf' in plan and a.only in (None, 'leaf'): bake_leaf(src / 'leaf.glb', out / 'leaf.glb', **plan['leaf'])
+    if 'trunk' in plan and a.only in (None, 'trunk'): bake_trunk(src / 'trunk.glb', out / 'trunk.glb', out / 'attach.json')
+    if 'trunk' in plan and a.only in (None, 'shape'): bake_shape(src / 'trunk.glb', out)
+    if 'pod' in plan and a.only in (None, 'pod'): bake_pod(src / 'pod.glb', out / 'pod.glb', **plan['pod'])

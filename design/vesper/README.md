@@ -125,6 +125,27 @@ The first one is 风梳木 (`windHarp`).
 - `src/vesper/viewer/asset-plant.js` loads the set once. It draws the trunk and the leaves as
   one instanced mesh. The leaves have a cheap back-light term, so the membrane glows with the sun
   behind it. The GLB button does not export this version: the files are the ones above.
+- **Parts** (`species.parts = { dir, files }`): a hand-made piece the generator places itself, while
+  the rest of the plant stays generated. The viewer loads the part GLBs and passes their extras
+  (measurements) to the generator as `opts.parts`. Meshes tagged `part` are drawn in the part's
+  material, and the generator's `inst` list places copies of the part's own mesh.
+  - **铜卷叶** (`copperCoil/leaf.glb`): the frond is baked flat along the skeleton of its side view
+    (a principal curve cuts across the coil). The texture comes from the back face, which carries the
+    grooves over more of the blade, and the extras hold the outline's width along the blade. Each
+    frond is then a textured card bent along the generator's own coiling curve, so 湿度 still
+    uncurls it and 叶片宽度 still widens it. Its texture runs by arc length, at the baked width
+    profile. The heart, fibrous roots, sheaths and dew stay generated. The triangles drop from 124k
+    to 56k.
+  - **盐窗囊** (`saltWindow/pod.glb`): the pod is retopologised to a displaced sphere grid (LOD0
+    about 3k triangles, LOD1 about 400). The map is spherical about its centre with the poles on its
+    sides, the outermost surface wins, and colour, normal and roughness are baked onto the grid. The
+    extras give its length, girth and which way the amber window faces. One copy stands on each
+    generated pod: foot on the foot, axis along the axis, window on the window side, and girth set
+    by 渗水 / 饱满. The taproot, the crust plates either side of the crack and the shed leaves stay
+    generated. The loose salt grains gather round each pod's foot on the 盐壳 slider.
+  - `flora.show(id, { procedural: true })` shows the plain generator, to compare.
+  - `bake-flora-asset.py` knows what each plant is made of (`PLANTS`): `copperCoil` → leaf,
+    `saltWindow` → pod, `windHarp` → trunk and leaf.
 - When the files are missing, as in a public checkout, the viewer falls back to the generator.
 - Uploading big GLBs as text: `tools/vesper/glb2txt.ps1` (Windows) splits a GLB into Base64 volumes
   under 25 MB, and `tools/vesper/txt2glb.py` joins and checks them.

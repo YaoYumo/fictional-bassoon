@@ -56,13 +56,21 @@ export function make(opts = {}) {
     const L = mix(4.5, 8.5, centre) * g(0.85, 1.12) * (0.8 + 0.2 * plump), Rm = L * g(0.36, 0.44);
     const o = [x, -0.6 + 0.3 * (1 - centre), z];
     // the window faces the light: outward and up
-    pod(pods, o, axis, unit(add(out, [0, 0.6, 0])), L, Rm, plump * g(0.85, 1.1), g, lod);
-    placed.push({ o, axis, L, Rm, out });
+    const face = unit(add(out, [0, 0.6, 0])), pl = plump * g(0.85, 1.1);
+    pod(pods, o, axis, face, L, Rm, pl, g, lod);
+    placed.push({ o, axis, L, Rm, out, face, pl, tint: g(0.9, 1.06) });
   }
   // ---- salt: grains caking the lower half of each pod and the crack lips
-  const grains = lod ? 0 : Math.floor(mix(60, 260, crust));
+  const grains = lod ? 0 : Math.floor(mix(60, 260, crust)), model = config.parts && config.parts.pod;
   for (let k = 0; k < grains; k++) {
     const g = fork(seed, 4000 + k), P = placed[Math.floor(g(0, placed.length))];
+    if (model) {
+      // the hand-made pod carries its own crust: the loose grains gather in a ring round its foot
+      const phi = g(0, TAU), rr = P.Rm * g(0.55, 1.05), h = g(0, 0.5), s = g(0.14, 0.4) * (1 - 0.4 * h);
+      const p = [P.o[0] + C(phi) * rr, P.o[1] + 0.15 + h * g(0.2, 1.0), P.o[2] + S(phi) * rr];
+      sphere(salt, p, [s, s * g(0.6, 1.1), s * g(0.7, 1.2)], 5, 3, mul(SALT, g(0.9, 1.04)), 0.45, g(0, TAU));
+      continue;
+    }
     const v = pow(g(), 1.8) * 0.5, phi = g(0, TAU), side = unit(cross(P.axis, [0.3, 0.1, 1])), fwd = unit(cross(side, P.axis));
     const p = add(add(P.o, mul(P.axis, P.L * v)), mul(add(mul(fwd, C(phi)), mul(side, S(phi))), P.Rm * (0.55 + 0.6 * v) * S(PI * pow(max(v, 0.08), 0.78))));
     const s = g(0.14, 0.38);
@@ -97,7 +105,23 @@ export function make(opts = {}) {
       return { p: [x, y, z], c: mul(SALT, 0.9 + 0.08 * S(u * 23 + v * 17) - 0.08 * (1 - v)) };
     }, 0.4);
   }
-  return finish([pods, salt, shed, tap], clip(config.height, 5, 12), { N: count, config });
+  const res = finish([pods, salt, shed, tap], clip(config.height, 5, 12), { N: count, config });
+  if (model) {
+    // the hand-made pod in place of each lathe (which still set the plant's size): its base on the
+    // pod's foot, its axis along the pod's, its window turned to the pod's window side, its girth by plumpness
+    res.M = res.M.filter((m) => m !== pods); res.tri -= pods.idx.length / 3;
+    const k = res.scale, Ym = [0, 1, 0], Fm = unit(model.window), Sm = cross(Ym, Fm);
+    res.inst = placed.map((P) => {
+      const side = unit(cross(P.axis, P.face)), fwd = unit(cross(side, P.axis));
+      // a little slimmer than the lathe's girth: the modelled pod is a full egg, the lathe tapers to a point
+      const sa = 1.05 * P.L / model.length, sr = 0.82 * P.Rm * (0.72 + 0.28 * P.pl) / model.radius;
+      // M = [side fwd axis] diag(sr, sr, sa) [Sm Fm Ym]^T, then cm -> m
+      const col = (j) => [0, 1, 2].map((r) => (side[r] * sr * Sm[j] + fwd[r] * sr * Fm[j] + P.axis[r] * sa * Ym[j]) * k);
+      const c0 = col(0), c1 = col(1), c2 = col(2);
+      return { part: 'pod', m: [...c0, 0, ...c1, 0, ...c2, 0, P.o[0] * k, P.o[1] * k, P.o[2] * k, 1], c: P.tint };
+    });
+  }
+  return res;
 }
 
 export const species = {
@@ -105,6 +129,8 @@ export const species = {
   defaults: { seed: 1312, plump: 0.8, salt: 0.6, pods: 0, height: 9, roots: true, lod: 0 },
   seeds: [1312, 7, 260, 4321, 88, 1999],
   view: { yaw: 0.25, pitch: 0.38 },
+  // the hand-made pod (tools/vesper/bake-flora-asset.py saltWindow), instanced; the rest is generated
+  parts: { dir: 'design/vesper/flora/saltWindow/', files: { pod: 'pod.glb' } },
   params: [
     { key: 'plump', zh: '渗水 / 饱满', min: 0, max: 1, step: 0.05, note: '旧水路 · 干瘪 / 渗水段 · 饱满' },
     { key: 'salt', zh: '盐壳', min: 0, max: 1, step: 0.05 },

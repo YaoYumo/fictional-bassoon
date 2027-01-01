@@ -42,6 +42,10 @@ function twig(m,points,r0,n,col){
 function make(opts={}){
  let config=Object.assign({seed:2718,humidity:62,width:100,count:0,roots:true,dew:true,lod:0},opts);
  let {seed,humidity,width,count,roots,dew,lod}=config;seed=seed>>>0;
+ // the hand-made frond (design/vesper/flora/copperCoil/leaf.glb, baked flat): its width along the blade.
+ // With it each frond is a textured card bent along the same coiling curve.
+ const card=config.parts&&config.parts.leaf&&config.parts.leaf.width||null;
+ const cardMax=card?Math.max(...card):1,cardW=f=>{let x=clip(f)*(card.length-1),i=Math.min(card.length-2,Math.floor(x));return mix(card[i],card[i+1],x-i)/cardMax};
  let r=rng(seed),wet=clip(humidity/100),N=count||Math.floor(r(9,14)),M=[],core=mesh('Rhizome',1),hairs=mesh('Rootlets',2),drops=mesh('Dew',3);
  let s=rng(seed^0x17f72),phase=s(0,TAU),target=s(18.5,28.6),habit=s(.86,1.13);
  let rand=rng(seed^0x9e373);
@@ -85,18 +89,22 @@ function make(opts={}){
  }
  return at(at(at(start,R,x),Y,y),T,z)
  }
+ // arc length along the frond (the card's texture runs base -> tip evenly)
+ let arcS=[];
+ if(card){let prev=point(0),acc=0;for(let j=0;j<=200;j++){let q=point(j/100);acc+=Math.hypot(q[0]-prev[0],q[1]-prev[1],q[2]-prev[2]);prev=q;arcS.push(acc)}for(let j=0;j<arcS.length;j++)arcS[j]/=acc}
+ const frac=t=>{let x=clip(t/2)*200,i=Math.min(199,Math.floor(x));return mix(arcS[i],arcS[i+1],x-i)};
  const frame=t=>{
  let P=point(t),A=unit(sub(point(t+.00025),point(t-.00025))),B=unit(cross(A,T)),V=cross(B,A);
  let theta=tilt*(.13+.87*smooth(0,.95,t))+.25*S(a+4.4*t)+twist*smooth(.3,1.83,t);
  if(coiled)theta=theta*(1-.58*smooth(.72,1.33,t))+.12*S(6*t+a);
  let W=at(mul(V,C(theta)),B,S(theta)),U=cross(A,W);
  let scale=t<=1?.19+.81*smooth(.025,.74,t):(.055+.945*pow(max(0,2-t),coiled?.57:.68))*(coiled?exp(-.039*roll*(t-1)):1);
- return {P,A,W,U,w:halfwidth*scale*(1+.025*S(10*t+a)),t}
+ return {P,A,W,U,w:card?halfwidth*1.1*cardW(frac(t)):halfwidth*scale*(1+.025*S(10*t+a)),t}
  };
  function surface(F,u,d=0){
  let {P,W,U,w,t}=F;
  let v=w*u*(1+.012*S(33*t+4*u+a)+.006*C(67*t+a));
- let flutes=lod?0:.021*C(6*PI*u);
+ let flutes=lod||card?0:.021*C(6*PI*u);
  let cup=-(.235*u*u+.042*u+.065*S(2.2*t+a)*u*u+flutes+.038*exp(-90*u*u));
  return at(at(P,W,v),U,w*cup+d)
  }
@@ -104,6 +112,19 @@ function make(opts={}){
  let dir=unit(sub(point(.24),start)),latAxis=unit(cross(dir,T)),bb=cross(dir,latAxis);
  let sheath=rng(seed^Math.imul(12545,i+373)),w0=sheath(.48,.87),h0=sheath(1.22,2.56);
  sphere(core,at(start,dir,h0*.42),[w0*.79,h0,w0],lod?7:12,lod?5:10,mul([.237,.060,.014],sheath(.72,1.23)),.19,a,[latAxis,dir,mul(bb,-1)]);
+ if(card){
+ // one textured sheet: u across (0..1), v = arc length base -> tip; both faces (double-sided material)
+ L.part='leaf';
+ let cols=lod?2:6,shade=.82+.2*tint;
+ for(let j=0;j<=steps;j++){
+ let t=j<=n1?j/n1:1+(j-n1)/n2,F=frame(t),r0=L.p.length/3,v=frac(t);
+ for(let k=0;k<=cols;k++){
+ let u=k/cols*2-1,p=surface(F,u),D=unit(sub(surface(F,u+.012),surface(F,u-.012))),normal=unit(cross(F.A,D));
+ vert(L,p,normal,(u+1)/2,v,[shade,shade*.98,shade*.95]);
+ if(j>0&&k<cols)quad(L,r0-cols-1+k,r0+k,r0+k+1,r0-cols+k)
+ }}
+ M.push(L);
+ }else{
  let top=lod?6:24,bot=lod?0:12,stride=top+bot+(lod?1:2),loops=[];
  for(let j=0;j<=steps;j++){
  let t=j<=n1?j/n1:1+(j-n1)/n2,F=frame(t),r0=L.p.length/3;
@@ -121,6 +142,7 @@ function make(opts={}){
  }}
  if(!lod){for(let k=1;k<stride-1;k++){L.idx.push(0,k,k+1);let z=steps*stride;L.idx.push(z,z+k+1,z+k)}}
  M.push(L);
+ }
  if(dew&&wet>.05){
  let n=Math.floor((lod?10:51)*wet*g(.75,1.3));
  for(let j=0;j<n;j++){
@@ -143,6 +165,8 @@ export { make, mats };
 export const species = {
   id: 'copperCoil', zh: '铜卷叶', en: 'Copper Coil',
   defaults: { seed: 2718, humidity: 62, width: 100, count: 0, roots: true, dew: true, lod: 0 },
+  // the hand-made frond, baked flat (tools/vesper/bake-flora-asset.py copperCoil); the rest is generated
+  parts: { dir: 'design/vesper/flora/copperCoil/', files: { leaf: 'leaf.glb' } },
   // the viewer's species strip
   seeds: [2718, 385, 1211, 102, 1654, 217],
   params: [

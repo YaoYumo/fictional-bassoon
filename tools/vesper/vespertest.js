@@ -355,4 +355,41 @@ if (fs.existsSync(attachFile)) {
   }
 } else console.log('  -- 风梳木 assets not in this checkout (design/vesper/flora/windHarp/), skipped');
 
+// hand-made parts placed by the generators (铜卷叶's frond, 盐窗囊's pod): only when the baked files are here
+const glbExtras = (url) => { const b = fs.readFileSync(url); return JSON.parse(b.subarray(20, 20 + b.readUInt32LE(12)).toString()).scenes[0].extras; };
+const ccLeaf = new URL('../../design/vesper/flora/copperCoil/leaf.glb', import.meta.url);
+const swPod = new URL('../../design/vesper/flora/saltWindow/pod.glb', import.meta.url);
+if (fs.existsSync(ccLeaf) && fs.existsSync(swPod)) {
+  ok('铜卷叶 with the hand-made frond: textured cards on the same coiling curves, generated heart and roots', () => {
+    const leaf = glbExtras(ccLeaf);
+    assert.equal(leaf.kind, 'vesper-leaf'); assert.equal(leaf.width.length, 33);
+    const plain = makePlant('copperCoil', {}), p = makePlant('copperCoil', { parts: { leaf } });
+    assert.deepEqual(makePlant('copperCoil', { parts: { leaf } }), p, 'repeatable');
+    const cards = p.M.filter((m) => m.part === 'leaf');
+    assert.equal(cards.length, p.N, 'every frond is a card');
+    assert.ok(p.M.some((m) => m.name === 'Rhizome') && p.M.some((m) => m.name === 'Rootlets'), 'the heart and the roots are still generated');
+    for (const m of cards) {
+      let last = -1;
+      for (let i = 1; i < m.uv.length; i += 2) { assert.ok(m.uv[i] >= -1e-6 && m.uv[i] <= 1 + 1e-6); if (i % 14 === 1) { assert.ok(m.uv[i] >= last - 1e-6, 'v runs base -> tip'); last = m.uv[i]; } }
+    }
+    // the same plant: same size, far fewer triangles
+    for (let k = 0; k < 6; k++) assert.ok(Math.abs(p.bounds[k] - plain.bounds[k]) < 0.02, `bounds ${p.bounds} vs ${plain.bounds}`);
+    assert.ok(p.tri < 0.6 * plain.tri, `${p.tri} vs ${plain.tri} triangles`);
+  });
+  ok('盐窗囊 with the hand-made pod: one copy per pod, standing where the generated pod stood', () => {
+    const pod = glbExtras(swPod);
+    assert.equal(pod.kind, 'vesper-pod'); assert.ok(pod.length > 0.5 && pod.radius > 0.2);
+    const plain = makePlant('saltWindow', {}), p = makePlant('saltWindow', { parts: { pod } });
+    assert.equal(p.inst.length, p.N);
+    assert.ok(!p.M.some((m) => m.name === 'Pods') && p.M.some((m) => m.name === 'Taproot'), 'pods instanced, taproot generated');
+    assert.deepEqual(p.bounds, plain.bounds, 'the plant keeps its size');
+    for (const it of p.inst) {
+      assert.equal(it.m.length, 16); for (const v of it.m) assert.ok(Number.isFinite(v));
+      const up = [it.m[4], it.m[5], it.m[6]], len = Math.hypot(...up) * pod.length;
+      assert.ok(up[1] > 0 && len > 0.02 && len < 0.13, `pod axis ${up}, ${len.toFixed(3)} m long`);
+      assert.ok(it.m[13] < 0.01, 'its foot at the ground');
+    }
+  });
+} else console.log('  -- hand-made parts not in this checkout, skipped');
+
 console.log(`vespertest: ${passed} passed`);

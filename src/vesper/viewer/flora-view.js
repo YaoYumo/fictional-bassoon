@@ -4,7 +4,7 @@
 import * as THREE from 'three';
 import { FLORA } from '../flora/index.js';
 import { toGLB } from '../flora/glb.js';
-import { buildAssetPlant } from './asset-plant.js';
+import { buildAssetPlant, loadParts } from './asset-plant.js';
 
 const SOURCE = 'design/vesper/source/';
 // what each grows on, sRGB
@@ -54,7 +54,7 @@ export class FloraView {
       if (!data.retry) return data;
     }
     const t = performance.now(), p = FLORA[id].make(opts);
-    return { job, id, meshes: p.M, bounds: p.bounds, tri: p.tri, N: p.N, target: p.target, config: p.config, ms: performance.now() - t };
+    return { job, id, meshes: p.M, bounds: p.bounds, tri: p.tri, N: p.N, target: p.target, config: p.config, inst: p.inst, ms: performance.now() - t };
   }
 
   material(species, m) {
@@ -100,10 +100,30 @@ export class FloraView {
       if (p === false) return null;
       if (p) return p;
     }
-    const data = await this.build(id, { ...species.defaults, ...opts });
+    // hand-made parts the generator places (铜卷叶's frond, 盐窗囊's pod); the plain generator without them
+    let parts = null;
+    if (species.parts && !species.partsFailed && !opts?.procedural) {
+      try { parts = await loadParts(species); }
+      catch (e) { console.warn(`${species.id}: hand-made parts not available, using the generator`, e.message); species.partsFailed = true; }
+    }
+    const data = await this.build(id, { ...species.defaults, ...opts, ...(parts ? { parts: parts.info } : {}) });
     if (data.job !== this.job) return null;       // a newer request has superseded this one
     if (data.error) throw new Error(data.error);
     this.clear();
+    const lod = data.config?.lod ? 1 : 0;
+    if (parts && data.inst?.length) {
+      const byPart = new Map();
+      for (const it of data.inst) { if (!byPart.has(it.part)) byPart.set(it.part, []); byPart.get(it.part).push(it); }
+      for (const [name, list] of byPart) {
+        const src = parts.lods[name][lod], inst = new THREE.InstancedMesh(src.geometry, parts.mats[name], list.length);
+        const M = new THREE.Matrix4(), c = new THREE.Color();
+        list.forEach((it, i) => { inst.setMatrixAt(i, M.fromArray(it.m)); inst.setColorAt(i, c.setScalar(it.c ?? 1)); });
+        inst.instanceMatrix.needsUpdate = true; if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
+        inst.computeBoundingSphere(); inst.castShadow = inst.receiveShadow = true; inst.name = name; inst.userData.keep = true;
+        this.root.add(inst);
+        data.tri += list.length * (src.geometry.index ? src.geometry.index.count : src.geometry.attributes.position.count) / 3;
+      }
+    }
     for (const m of data.meshes) {
       const g = new THREE.BufferGeometry();
       g.setAttribute('position', new THREE.BufferAttribute(m.p, 3));
@@ -111,11 +131,15 @@ export class FloraView {
       g.setAttribute('uv', new THREE.BufferAttribute(m.uv, 2));
       g.setAttribute('color', new THREE.BufferAttribute(m.rgb, 3));
       g.setIndex(new THREE.BufferAttribute(m.idx, 1));
-      const mesh = new THREE.Mesh(g, this.material(species, m));
+      const mesh = new THREE.Mesh(g, m.part && parts?.mats[m.part] ? parts.mats[m.part] : this.material(species, m));
       mesh.castShadow = m.mat !== 3; mesh.receiveShadow = true; mesh.name = m.name;
       this.root.add(mesh);
     }
-    this.plant = { ...data, M: data.meshes, species };
+    this.plant = { ...data, M: data.meshes, species, parts: !!parts };
+    if (parts) {   // a fog-wet frond is glossier, as the generator's own material
+      const wet = Math.min(1, Math.max(0, (data.config?.humidity ?? 60) / 100));
+      for (const mat of Object.values(parts.mats)) if (mat.alphaTest) mat.roughness = 1.05 - 0.4 * wet;
+    }
     this.frame(species, data.bounds);
     return this.plant;
   }
@@ -138,7 +162,7 @@ export class FloraView {
 
   glb() {
     if (!this.plant) return null;
-    if (this.plant.asset) return null;            // the hand-made version: its GLBs are in design/vesper/flora/<id>/
+    if (this.plant.asset || this.plant.parts) return null;   // the hand-made version: its GLBs are in design/vesper/flora/<id>/
     return toGLB(this.plant, this.plant.species);
   }
 

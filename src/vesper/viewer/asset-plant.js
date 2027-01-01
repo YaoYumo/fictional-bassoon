@@ -41,22 +41,61 @@ async function loadSet(dir) {
 
 // Thin blades let the light through: sun behind the blade lights its near face, tinted by the
 // membrane. Cheap (no transmission pass): added to the direct diffuse after the lights loop.
-function translucent(mat, k) {
-  mat.userData.trans = { value: k };
+function translucent(mat, k, tint = [0.85, 1.1, 0.95]) {
+  mat.userData.trans = { value: k }; mat.userData.transTint = { value: new THREE.Vector3(...tint) };
   mat.onBeforeCompile = (sh) => {
-    sh.uniforms.uTrans = mat.userData.trans;
+    sh.uniforms.uTrans = mat.userData.trans; sh.uniforms.uTransTint = mat.userData.transTint;
     sh.fragmentShader = sh.fragmentShader
-      .replace('#include <common>', '#include <common>\nuniform float uTrans;')
+      .replace('#include <common>', '#include <common>\nuniform float uTrans;\nuniform vec3 uTransTint;')
       .replace('#include <lights_fragment_end>', `#include <lights_fragment_end>
 #if NUM_DIR_LIGHTS > 0
       for (int i = 0; i < NUM_DIR_LIGHTS; i++) {
         float back = max(dot(-normal, directionalLights[i].direction), 0.0);
-        reflectedLight.directDiffuse += back * directionalLights[i].color * diffuseColor.rgb * vec3(0.85, 1.1, 0.95) * uTrans;
+        reflectedLight.directDiffuse += back * directionalLights[i].color * diffuseColor.rgb * uTransTint * uTrans;
       }
 #endif`);
   };
   mat.customProgramCacheKey = () => 'vesper-translucent-leaf';
   mat.needsUpdate = true;
+}
+
+// ---- parts: hand-made pieces that a generator places itself (species.parts = { dir, files: { name: file } }).
+// The generator gets each part's extras (measurements); meshes it tags `part` are drawn in the part's
+// material, and its `inst` list places copies of the part's own mesh.
+const partCache = new Map();
+const LEAF_TINT = { copperCoil: [1.0, 0.6, 0.3] };
+
+export function loadParts(species) {
+  const { dir, files } = species.parts;
+  if (!partCache.has(dir)) {
+    partCache.set(dir, (async () => {
+      const out = { info: {}, lods: {}, mats: {} };
+      await Promise.all(Object.entries(files).map(async ([name, file]) => {
+        const gltf = await loader.loadAsync(dir + file);
+        const lods = [0, 1].map((k) => { let m = null; gltf.scene.traverse((o) => { if (o.isMesh && o.name === `${name}_LOD${k}`) m = o; }); return m; });
+        if (!lods[0]) throw new Error(`${dir}${file}: ${name}_LOD0 missing`);
+        out.info[name] = gltf.parser.json.scenes?.[0]?.extras ?? {};
+        out.lods[name] = lods.map((m) => m || lods[0]);
+        const src = lods[0].material;
+        for (const t of [src.map, src.normalMap, src.roughnessMap]) if (t) t.anisotropy = 8;
+        if (out.info[name].kind === 'vesper-leaf') {
+          // a card the generator bends itself: its own normals, no tangents (derivative tangents flip green)
+          const mat = src.clone();
+          mat.alphaTest = 0.5; mat.transparent = false; mat.side = THREE.DoubleSide; mat.vertexColors = true;
+          mat.normalScale = new THREE.Vector2(1, -1);
+          translucent(mat, 0.4, LEAF_TINT[species.id]);
+          out.mats[name] = mat;
+        } else {
+          // 盐窗囊's outer leaves are pale (the atlas): lift the photographed albedo a little
+          if (out.info[name].kind === 'vesper-pod') src.color.setScalar(1.25);
+          out.mats[name] = src;
+        }
+      }));
+      return out;
+    })());
+    partCache.get(dir).catch(() => partCache.delete(dir));
+  }
+  return partCache.get(dir);
 }
 
 function loadImage(url) {
