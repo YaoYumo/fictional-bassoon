@@ -283,20 +283,22 @@ loading screen says why.
   cloud thins out over the last ~1.3 km (×exag) above it and where a ray meets the fine ground,
   so it wraps a slope instead of ending in a hard line. Far clouds take the same haze as the far
   ground, toward the pale horizon sky. The stars are added (never darken) and are off in the air.
-- **Visibility near the ground** (atmosphere.js, the 地面能见度 menu: 100 / 80 / 60 / 40 / 20 /
-  10 / 6 / 3 / 1.5 km / 600 m, `?vis=` in km, 10 km by default): a low haze (scale height
-  900 m, grey, scattering mostly forward). Close by there is next to none: along a way it begins
-  about an eighth of the visibility off (150 m to 4 km) and comes up to full density over twice
-  that, its extinction such that at the visibility, all told, 2% of the contrast is left
-  (`hazeFor`). It fades the far ground, the sea, the clouds and the sky near the horizon into its
-  own colour (the sunlight through it, reddened at a low sun, and the sky's light), and the sun's
-  disc with them. From a few km up the sky overhead stays clear; from orbit nothing changes. The
-  sunlight on the ground loses part of what the haze takes on the way down and gets it back as
-  softer light from the whole sky.
+- **Ground haze** (atmosphere.js `atmHaze`; the 地面能见度 menu: 100 / 80 / 60 / 40 / 20 / 10 /
+  6 / 3 / 1.5 km / 600 m, `?vis=` in km, 10 km by default; the 雾层高度 menu: 100 / 300 / 600 m,
+  1.2 / 2.5 km, `?fogh=` in m, 300 m by default): a grey haze lying on the ground and thinning
+  upward from it with that scale height, measured from the lower of the ground under the eye and
+  the ground looked at, so it fills plains and valleys and leaves the heights above it. Close by
+  there is next to none: along a way it begins about an eighth of the visibility off (150 m to
+  4 km) and comes up to full density over twice that, its extinction such that at the
+  visibility, all told, 2% of the contrast is left (`hazeFor`). Only the ways to the ground and the
+  sea take it: the sky, the sun's disc, the clouds and the sky mirrored in the water stay as
+  clear as the air makes them. Its colour is the sunlight through it (reddened at a low sun) and
+  the sky's light. The sunlight on the ground loses part of what the haze over it takes and gets
+  it back as softer light from the whole sky. From orbit nothing changes.
 - **Tiles and the haze** (terrain-tiles.js, with the morph in `TILE_VS` mirroring it): the
   near-ground range (近地细节范围) defaults to 自动, full detail out to the visibility (10–160 km).
   Past that the tiles coarsen as before, and everywhere the pixels a vertex may cover grow as
-  1/sqrt of the contrast the haze leaves (e^(τ/2), nothing past τ ≈ 8), while within the first
+  1/sqrt of the contrast the haze leaves along the way to them (e^(τ/2), nothing past τ ≈ 8), while within the first
   ~1 km they are 20% finer. At 10 km visibility that is 9% fewer tiles from the ground, 20%
   fewer from 300 m and about half from 2 km up than before, with the finer ground close by; at
   100 km about as many as before.

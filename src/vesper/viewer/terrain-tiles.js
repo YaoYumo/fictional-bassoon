@@ -118,10 +118,11 @@ export class TerrainTiles {
     const want = [], far = Math.max(FAR / R, 2 * (dc - 1)), fullTo = Math.max(this.range / R, 3 * (dc - 1));
     const spacing = (level) => Math.PI / 2 / (1 << level) / N;
     // for the morph in the tiles' vertex shader (planet-view.js): the same rule per vertex
-    const camAlt = (dc - 1) * R, fog = this.fog;
+    const camAlt = (dc - 1) * R, fog = this.fog, gCam = ((view.ground ?? 1) - 1) * R;
     if (this.material?.uniforms?.lodK) {
       this.material.uniforms.lodK.value.set(focal, this.pixels, far, fullTo === Infinity ? 1e9 : fullTo);
       this.material.uniforms.lodF?.value.set(fog ? fog.b : 0, fog ? fog.s : 0, fog ? fog.r : 1, camAlt);
+      this.material.uniforms.lodG?.value.set(fog ? fog.H : 300, gCam);
     }
     const child = (n, k) => this.node(n.face, n.level + 1, 2 * n.ix + (k & 1), 2 * n.iy + (k >> 1));
     // whether a node can be seen (over the horizon, in the frustum) and how far off it is
@@ -155,7 +156,7 @@ export class TerrainTiles {
       px *= 0.8 + 0.2 * ss;
       // and the coarser the deeper in the haze: the contrast left there, e^-tau,
       // asks for 1 / sqrt of it the pixels a vertex (nothing past some 6)
-      if (fog) px *= Math.exp(0.5 * Math.min(8, hazeTau(fog, dm, camAlt, Math.max((have || range)?.hi ?? 0, 0) * exag)));
+      if (fog) px *= Math.exp(0.5 * Math.min(8, hazeTau(fog, dm, camAlt, Math.max((have || range)?.hi ?? 0, 0) * exag, gCam)));
       const need = (l) => spacing(l) / dist * focal > px;
       const prio = n.level + Math.min(0.999, dist / (spacing(n.level) * N) / 40);
       if (n.level < MIN_LEVEL) { if (need(MIN_LEVEL)) for (let k = 0; k < 4; k++) visit(child(n, k)); return; }

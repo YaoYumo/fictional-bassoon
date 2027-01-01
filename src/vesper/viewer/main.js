@@ -144,15 +144,17 @@ bind('opt-mesh', (el) => { tiles.pixels = Number(el.value); });
 if (params.get('range')) $('opt-range').value = params.get('range');
 if (params.get('vis')) { const sel = $('opt-vis'), v = params.get('vis'); if (![...sel.options].some((o) => o.value === v)) sel.add(new Option(`${v} km`, v)); sel.value = v; }
 function airAndRange() {
-  const V = Number($('opt-vis').value) * 1000, fog = hazeFor(V), rv = $('opt-range').value;
-  U.hazeB.value = fog.b; U.hazeS.value.set(fog.s, fog.r); tiles.fog = fog;
+  const V = Number($('opt-vis').value) * 1000, fog = hazeFor(V, Number($('opt-fogh').value)), rv = $('opt-range').value;
+  U.hazeB.value = fog.b; U.hazeS.value.x = fog.s; U.hazeS.value.y = fog.r; U.hazeS.value.z = fog.H; tiles.fog = fog;
   const km = rv === 'auto' ? Math.min(160, Math.max(10, V / 1000)) : Number(rv);
   tiles.range = km > 0 ? km * 1000 : Infinity;
   $('range-note').textContent = `雾从约 ${fmt(fog.s / 1000, 1)} km 处开始出现，约 ${fmt((fog.s + fog.r) / 1000, 1)} km 处达到最浓；`
     + (rv === 'auto' ? `近地细节跟随能见度到 ${fmt(km)} km，` : km > 0 ? `近地细节到 ${fmt(km)} km，` : '近地细节不限，')
     + '雾越深处地面网格越粗（看不见的细节不画），1 km 内略加密。能见度越低越流畅。';
 }
+if (params.get('fogh')) { const sel = $('opt-fogh'), v = params.get('fogh'); if (![...sel.options].some((o) => o.value === v)) sel.add(new Option(`${v} m`, v)); sel.value = v; }
 bind('opt-vis', airAndRange);
+bind('opt-fogh', airAndRange);
 bind('opt-range', airAndRange);
 if (params.get('exag')) $('opt-exag').value = params.get('exag');
 bind('opt-exag', (el) => { planet.setExag(Number(el.value)); $('v-exag').textContent = `×${el.value}`; });
@@ -360,6 +362,7 @@ renderer.setAnimationLoop(() => {
     orbit.update(dt);
     planet.update(dt, { spinRate: $('opt-spin').checked ? Math.PI * 2 / 90 : 0, cloudRate: 0.0005 });
     groundUnder();
+    U.hazeS.value.w = ((planet.ground ?? 1) - 1) * meta.radius;   // the ground haze lies on the ground under the eye
     tiles.update(planet.camera, planet.uniforms.exag.value, renderer.getDrawingBufferSize(size).y);
     arcs.update(dt);
     renderer.shadowMap.enabled = false;
