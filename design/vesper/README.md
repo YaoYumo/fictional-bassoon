@@ -141,11 +141,34 @@ The first one is 风梳木 (`windHarp`).
     sides, the outermost surface wins, and colour, normal and roughness are baked onto the grid. The
     extras give its length, girth and which way the amber window faces. One copy stands on each
     generated pod: foot on the foot, axis along the axis, window on the window side, and girth set
-    by 渗水 / 饱满. The taproot, the crust plates either side of the crack and the shed leaves stay
-    generated. The loose salt grains gather round each pod's foot on the 盐壳 slider.
+    by 渗水 / 饱满. The taproot stays generated. There are no crust plates any more and, with the
+    modelled pods, no shed sheets: the ground under it is plain. A few dusty grains lie at each pod's
+    foot (盐壳). The amber window is found by colour at runtime. It is glossy and lets the sun through
+    from behind, with a faint inner glow (`amberWindow` in asset-plant.js).
+  - **霜绒毯** (`frostWeave/leaf.glb`, `stem.glb`): the spoon leaf is baked to a 120/24-triangle card
+    (`curve: 'plane'`: the PCA plane and a straight axis; the strap fit shreds a broad leaf), with its
+    axes in the extras. A copy is placed in every rosette position the generator makes, sized to it.
+    On a dry slope the old leaves curl and grey (a per-instance `aOld`). The stolon segment becomes a
+    tiling texture (`vesper-stem`) for the generated runners, with its node ring on every node. The
+    hair blades are dropped, since the card has its own silver hairs. Rootlets and dew stay generated.
+  - **潮扇** (`tidalVane/fan.glb`): the fan is baked in polar coordinates about the stipe top (u the
+    angle across it, v out along a rib) onto a cut-out card. The extras describe the open shape:
+    its plane, the angle range, each rib's length, a grid of the curl, and the modelled ribs traced
+    across the blade. The 浸没 / 展开 slider folds it:
+    - 1 is the fan as modelled;
+    - 0 is the atlas's closed spindle. The blade gathers round the stipe's axis and is pleated along
+      the traced ribs deeply enough to take up its width;
+    - in between, the two blend and the pleats deepen.
+
+    The size is the open form's, so closed it stands lower. The holdfast, stipe and dew stay generated.
+  - **风梳木 leaf forms** (风梳木叶片.png): 羽状叶比例 sets how many of the fronds are pinnate rather
+    than single straps. A pinnate frond is a generated arched midrib with narrow strap leaflets in
+    pairs: small copies of the strap's LOD1, scaled along the card's own axes (`axes` in leaf.glb).
+    A third of them weep: the midrib hooks over and the leaflets hang. At 0, the tree is as before.
   - `flora.show(id, { procedural: true })` shows the plain generator, to compare.
   - `bake-flora-asset.py` knows what each plant is made of (`PLANTS`): `copperCoil` → leaf,
-    `saltWindow` → pod, `windHarp` → trunk and leaf.
+    `saltWindow` → pod, `frostWeave` → leaf and stem, `tidalVane` → fan, `windHarp` → trunk and
+    leaf.
 - When the files are missing, as in a public checkout, the viewer falls back to the generator.
 - Uploading big GLBs as text: `tools/vesper/glb2txt.ps1` (Windows) splits a GLB into Base64 volumes
   under 25 MB, and `tools/vesper/txt2glb.py` joins and checks them.

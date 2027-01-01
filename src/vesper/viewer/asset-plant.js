@@ -20,6 +20,7 @@ async function loadSet(dir) {
         trunk: [pick(trunk, 'trunk_LOD0'), pick(trunk, 'trunk_LOD1')],
         leaf: [pick(leaf, 'leaf_LOD0'), pick(leaf, 'leaf_LOD1')],
         leafLength: leaf.scene.userData?.length ?? leaf.parser.json.scenes[0].extras?.length ?? 1.286,
+        leafAxes: leaf.parser.json.scenes[0].extras?.axes,
       };
       if (!set.trunk[0] || !set.leaf[0]) throw new Error(`${dir}: trunk_LOD0 / leaf_LOD0 missing`);
       // the generated trunk: its measurements and the unwrapped bark (optional)
@@ -153,6 +154,30 @@ function amberWindow(mat) {
   mat.needsUpdate = true;
 }
 
+// tapering tubes along the midrib polylines (m)
+function midribs(list, sides) {
+  const pos = [], nrm = [], idx = [];
+  const v = new THREE.Vector3(), T = new THREE.Vector3(), A = new THREE.Vector3(), B = new THREE.Vector3(), up = new THREE.Vector3(0, 1, 0);
+  for (const { pts, r0, r1 } of list) {
+    const base = pos.length / 3, n = pts.length;
+    for (let i = 0; i < n; i++) {
+      T.fromArray(pts[Math.min(n - 1, i + 1)]).sub(v.fromArray(pts[Math.max(0, i - 1)])).normalize();
+      A.crossVectors(T, Math.abs(T.y) > 0.95 ? new THREE.Vector3(1, 0, 0) : up).normalize(); B.crossVectors(A, T);
+      const r = r0 + (r1 - r0) * (i / (n - 1));
+      for (let j = 0; j <= sides; j++) {
+        const a = j / sides * Math.PI * 2, cx = Math.cos(a), sx = Math.sin(a);
+        const nx = A.x * cx + B.x * sx, ny = A.y * cx + B.y * sx, nz = A.z * cx + B.z * sx;
+        pos.push(pts[i][0] + nx * r, pts[i][1] + ny * r, pts[i][2] + nz * r); nrm.push(nx, ny, nz);
+        if (i < n - 1 && j < sides) { const k = base + i * (sides + 1) + j; idx.push(k, k + 1, k + sides + 2, k, k + sides + 2, k + sides + 1); }
+      }
+    }
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('normal', new THREE.Float32BufferAttribute(nrm, 3));
+  g.setIndex(idx);
+  return g;
+}
+
 function loadImage(url) {
   return new Promise((resolve, reject) => { const im = new Image(); im.onload = () => resolve(im); im.onerror = () => reject(new Error(url)); im.src = url; });
 }
@@ -238,7 +263,7 @@ export async function buildAssetPlant(species, opts) {
     trunk.castShadow = trunk.receiveShadow = true; trunk.name = 'Trunk'; trunk.userData.keep = true;
     group.add(trunk); meshes.push(trunk); tri += triOf(trunkSrc.geometry);
   }
-  const { leaves, config } = species.asset.place(attach, opts, set.leafLength);
+  const { leaves, leaflets = [], rachis = [], config } = species.asset.place(attach, opts, set.leafLength, set.leafAxes);
 
   const leafSrc = set.leaf[lod] || set.leaf[0];
   const wet = Math.min(1, Math.max(0, (config.humidity ?? 70) / 100));
@@ -251,6 +276,21 @@ export async function buildAssetPlant(species, opts) {
   inst.instanceMatrix.needsUpdate = true; inst.computeBoundingSphere(); inst.computeBoundingBox?.();
   group.add(inst); meshes.push(inst);
   tri += triOf(leafSrc.geometry) * leaves.length;
+  // the pinnate fronds: the midribs as one generated mesh, the leaflets small copies of the strap (its light LOD)
+  if (leaflets.length) {
+    const lg = (set.leaf[1] || set.leaf[0]).geometry;
+    const li = new THREE.InstancedMesh(lg, set.leafMat, leaflets.length);
+    li.name = 'Leaflets'; li.userData.keep = true; li.castShadow = li.receiveShadow = true;
+    leaflets.forEach((l, i) => { if (l.m) M.fromArray(l.m); else M.compose(P.fromArray(l.p), Q.fromArray(l.q), S.setScalar(l.s)); li.setMatrixAt(i, M); });
+    li.instanceMatrix.needsUpdate = true; li.computeBoundingSphere(); li.computeBoundingBox?.();
+    group.add(li); meshes.push(li); tri += triOf(lg) * leaflets.length;
+  }
+  if (rachis.length) {
+    const g = midribs(rachis, lod ? 3 : 5);
+    set.ribMat ||= new THREE.MeshStandardMaterial({ color: 0x9c7a48, roughness: 0.5, metalness: 0 });
+    const mesh = new THREE.Mesh(g, set.ribMat); mesh.name = 'Midribs'; mesh.castShadow = mesh.receiveShadow = true;
+    group.add(mesh); meshes.push(mesh); tri += triOf(g);
+  }
   group.updateMatrixWorld(true);
   const box = new THREE.Box3().setFromObject(group, true);
   return {

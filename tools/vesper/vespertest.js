@@ -298,7 +298,7 @@ if (fs.existsSync(attachFile)) {
   ok('风梳木 assets: leaves hang from the crown, downwind, repeatably', () => {
     const attach = JSON.parse(fs.readFileSync(attachFile, 'utf8'));
     assert.ok(attach.tips.length >= 20, `${attach.tips.length} branch tips`);
-    const a = placeLeaves(attach, { seed: 4410, height: 4 }), b = placeLeaves(attach, { seed: 4410, height: 4 });
+    const a = placeLeaves(attach, { seed: 4410, height: 4, forms: 0 }), b = placeLeaves(attach, { seed: 4410, height: 4, forms: 0 });
     assert.deepEqual(a, b, 'same seed, same tree');
     assert.ok(a.leaves.length >= 40 && a.leaves.length <= 110, `${a.leaves.length} leaves`);
     let down = 0;
@@ -313,9 +313,33 @@ if (fs.existsSync(attachFile)) {
       if (r[0] > 0) down++;
     }
     assert.ok(down > 0.75 * a.leaves.length, `${down} of ${a.leaves.length} leaves point downwind`);
-    const turned = placeLeaves(attach, { seed: 4410, height: 4, gust: 180 });
+    const turned = placeLeaves(attach, { seed: 4410, height: 4, gust: 180, forms: 0 });
     assert.notDeepEqual(turned.leaves[0].q, a.leaves[0].q, 'today\'s wind turns the leaves');
-    assert.equal(placeLeaves(attach, { seed: 4410, fronds: 40 }).leaves.length, 40);
+    assert.equal(placeLeaves(attach, { seed: 4410, fronds: 40, forms: 0 }).leaves.length, 40);
+  });
+  ok('风梳木 leaf forms: single straps mixed with pinnate fronds (midrib + narrow leaflets), some weeping', () => {
+    const attach = JSON.parse(fs.readFileSync(attachFile, 'utf8'));
+    const plain = placeLeaves(attach, { seed: 4410, height: 4, forms: 0 }), a = placeLeaves(attach, { seed: 4410, height: 4 });
+    assert.deepEqual(placeLeaves(attach, { seed: 4410, height: 4 }), a, 'repeatable');
+    assert.equal(a.forms.length, plain.leaves.length, 'the same number of fronds');
+    const n = (f) => a.forms.filter((x) => x === f).length;
+    assert.ok(n('strap') > 0 && n('pinnate') > 0 && n('weep') > 0, JSON.stringify({ s: n('strap'), p: n('pinnate'), w: n('weep') }));
+    assert.equal(a.leaves.length, n('strap')); assert.equal(a.rachis.length, n('pinnate') + n('weep'));
+    assert.ok(a.leaflets.length >= 14 * a.rachis.length, `${a.leaflets.length} leaflets`);
+    for (const l of a.leaflets) {
+      assert.equal(l.m.length, 16); for (const v of l.m) assert.ok(Number.isFinite(v));
+      assert.ok(l.p[1] > 0.3 * 4, 'leaflets up in the crown');
+      // narrowed across the card: the across axis scaled less than the along axis
+      const col = (c) => Math.hypot(l.m[c * 4], l.m[c * 4 + 1], l.m[c * 4 + 2]);
+      assert.ok(Math.min(col(0), col(1), col(2)) < 0.7 * Math.max(col(0), col(1), col(2)));
+    }
+    for (const r of a.rachis) { assert.ok(r.pts.length > 8 && r.r0 > r.r1); for (const p of r.pts) assert.ok(p.every(Number.isFinite)); }
+    // a weeping midrib ends lower than it starts
+    const fr = a.forms.filter((f) => f !== 'strap').map((f, i) => [f, a.rachis[i]]);
+    const drop = (r) => r.pts[0][1] - r.pts[r.pts.length - 1][1];
+    const mean = (f) => { const x = fr.filter(([g]) => g === f).map(([, r]) => drop(r)); return x.reduce((s, v) => s + v, 0) / x.length; };
+    assert.ok(mean('weep') > mean('pinnate'), 'the weeping ones hang further');
+    assert.equal(placeLeaves(attach, { seed: 4410, forms: 0 }).leaflets.length, 0);
   });
   const shapeFile = new URL('../../design/vesper/flora/windHarp/shape.json', import.meta.url);
   if (fs.existsSync(shapeFile)) {
@@ -350,7 +374,7 @@ if (fs.existsSync(attachFile)) {
       assert.ok(worst < 0.06 * shape.height, `branches start ${worst.toFixed(3)} from the trunk surface at most`);
       assert.ok(br.length > 0);
       // the leaves grow from the generated branches
-      assert.ok(placeLeaves(a.attach, { seed: MODEL_SEED, height: 4 }).leaves.length >= 40);
+      assert.ok(placeLeaves(a.attach, { seed: MODEL_SEED, height: 4 }).forms.length >= 40);
     });
   }
 } else console.log('  -- 风梳木 assets not in this checkout (design/vesper/flora/windHarp/), skipped');
