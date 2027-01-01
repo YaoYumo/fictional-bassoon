@@ -291,4 +291,31 @@ ok('GLB export: a valid glTF 2.0 container', () => {
   assert.equal(v.getUint32(0, true), 0x46546c67); assert.equal(v.getUint32(4, true), 2); assert.equal(v.getUint32(8, true), glb.byteLength);
 });
 
+// 风梳木 from the hand-made assets: only when the baked files are in the checkout
+const attachFile = new URL('../../design/vesper/flora/windHarp/attach.json', import.meta.url);
+if (fs.existsSync(attachFile)) {
+  const { placeLeaves } = await import('../../src/vesper/flora/wind-harp-asset.js');
+  ok('风梳木 assets: leaves hang from the crown, downwind, repeatably', () => {
+    const attach = JSON.parse(fs.readFileSync(attachFile, 'utf8'));
+    assert.ok(attach.tips.length >= 20, `${attach.tips.length} branch tips`);
+    const a = placeLeaves(attach, { seed: 4410, height: 4 }), b = placeLeaves(attach, { seed: 4410, height: 4 });
+    assert.deepEqual(a, b, 'same seed, same tree');
+    assert.ok(a.leaves.length >= 50 && a.leaves.length <= 160, `${a.leaves.length} leaves`);
+    let down = 0;
+    for (const l of a.leaves) {
+      assert.ok(l.p[1] > 0.4 * 4 && l.p[1] < 4.2, `leaf at height ${l.p[1]}`);
+      near(Math.hypot(...l.q), 1, 1e-9, 'unit quaternion');
+      // where the blade tip goes: local -x (and down), rotated by q
+      const [x, y, z, w] = l.q, v = [-1, 0, 0];
+      const t = [2 * (y * v[2] - z * v[1]), 2 * (z * v[0] - x * v[2]), 2 * (x * v[1] - y * v[0])];
+      const r = [v[0] + w * t[0] + y * t[2] - z * t[1], v[1] + w * t[1] + z * t[0] - x * t[2], v[2] + w * t[2] + x * t[1] - y * t[0]];
+      if (r[0] > 0) down++;
+    }
+    assert.ok(down > 0.75 * a.leaves.length, `${down} of ${a.leaves.length} leaves point downwind`);
+    const turned = placeLeaves(attach, { seed: 4410, height: 4, gust: 180 });
+    assert.notDeepEqual(turned.leaves[0].q, a.leaves[0].q, 'today\'s wind turns the leaves');
+    assert.equal(placeLeaves(attach, { seed: 4410, fronds: 40 }).leaves.length, 40);
+  });
+} else console.log('  -- 风梳木 assets not in this checkout (design/vesper/flora/windHarp/), skipped');
+
 console.log(`vespertest: ${passed} passed`);

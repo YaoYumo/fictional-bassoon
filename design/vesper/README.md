@@ -68,6 +68,40 @@ lamina, heart/bark/crust, roots and water. `lod: 1` gives a light version of eac
 
 `raster.js` is the viewer's software renderer. `glb.js` exports binary glTF.
 
+### Hand-made assets (`design/vesper/flora/`)
+
+The hand-modelled plants replace the generators in the viewer one by one. A plant comes as two
+GLBs, the **trunk** (branches and roots) and one **leaf**, so the leaves can still be placed by code.
+The first one is 风梳木 (`windHarp`).
+
+- **Sources** go in `design/vesper/flora-src/<id>/trunk.glb` and `leaf.glb`, exactly as modelled.
+  (风梳木: a 24.5k-triangle trunk and a 12.9k-triangle blade, each with 4K textures, ~1 m tall.)
+- `python3 tools/vesper/bake-flora-asset.py <id>` (numpy, scipy, Pillow) writes
+  `design/vesper/flora/<id>/`:
+  - `leaf.glb`: the blade retopologised to a **low-poly card** that follows its S-curve, twist
+    and camber. LOD0 has 160 triangles, LOD1 32. The high-poly blade is baked onto it into
+    256×2048 maps:
+    - base colour, whose alpha is the serrated, knobbed outline (alpha-tested);
+    - a tangent-space normal map: the relief of the high-poly plus its own normal map;
+    - roughness and metalness.
+  - `trunk.glb`: the mesh as modelled plus a clustered LOD1, with textures down to 2K and
+    metalness off.
+  - `attach.json`: the branch tips. The bake walks the surface from the foot of the trunk and
+    keeps the ends the walk cannot go past, ignoring bumps on the rope. Each tip carries the path
+    back toward the trunk.
+- `src/vesper/flora/wind-harp-asset.js` (`placeLeaves`, pure maths) hangs the leaves from those
+  paths, mostly right at the tips.
+  - They swing downwind (+x), more tightly and further out the stronger the prevailing wind.
+  - 当下风向 turns the hanging tips on their own: when they point away from where the trunk
+    bends, the wind has changed (the atlas's reading of the tree).
+  - 雾量 makes the leaves more numerous, longer and glossier.
+- `src/vesper/viewer/asset-plant.js` loads the set once. It draws the trunk and the leaves as
+  one instanced mesh. The leaves have a cheap back-light term, so the membrane glows with the sun
+  behind it. The GLB button does not export this version: the files are the ones above.
+- When the files are missing, as in a public checkout, the viewer falls back to the generator.
+- Uploading big GLBs as text: `tools/vesper/glb2txt.ps1` (Windows) splits a GLB into Base64 volumes
+  under 25 MB, and `tools/vesper/txt2glb.py` joins and checks them.
+
 ## Viewer (`/vesper.html`)
 
 The viewer shows the planet and its plants on their own, in WebGL2, with no WebGPU and no game.

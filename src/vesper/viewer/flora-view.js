@@ -4,6 +4,7 @@
 import * as THREE from 'three';
 import { FLORA } from '../flora/index.js';
 import { toGLB } from '../flora/glb.js';
+import { buildAssetPlant } from './asset-plant.js';
 
 const SOURCE = 'design/vesper/source/';
 // what each grows on, sRGB
@@ -68,11 +69,41 @@ export class FloraView {
     return mat;
   }
 
+  clear() {
+    for (const c of [...this.root.children]) {
+      c.traverse((o) => { if (o.geometry && !o.userData.keep) o.geometry.dispose(); if (o.isInstancedMesh) o.dispose(); });
+      this.root.remove(c);
+    }
+  }
+
+  // the hand-made version (GLB trunk + hung leaves); null when its files are not there
+  async showAsset(species, opts) {
+    const job = ++this.job;
+    let data;
+    try { data = await buildAssetPlant(species, { ...species.defaults, ...opts }); }
+    catch (e) {
+      if (!this.assetWarned) console.warn(`${species.id}: hand-made assets not available, using the generator`, e.message);
+      this.assetWarned = true; species.assetFailed = true; return null;
+    }
+    if (job !== this.job) return false;
+    this.clear();
+    this.root.add(data.group);
+    this.plant = { ...data, M: data.meshes, species, asset: true };
+    this.frame(species, data.bounds);
+    return this.plant;
+  }
+
   async show(id, opts) {
-    const species = FLORA[id], data = await this.build(id, { ...species.defaults, ...opts });
+    const species = FLORA[id];
+    if (species.asset && !species.assetFailed) {
+      const p = await this.showAsset(species, opts);
+      if (p === false) return null;
+      if (p) return p;
+    }
+    const data = await this.build(id, { ...species.defaults, ...opts });
     if (data.job !== this.job) return null;       // a newer request has superseded this one
     if (data.error) throw new Error(data.error);
-    for (const c of [...this.root.children]) { c.geometry.dispose(); this.root.remove(c); }
+    this.clear();
     for (const m of data.meshes) {
       const g = new THREE.BufferGeometry();
       g.setAttribute('position', new THREE.BufferAttribute(m.p, 3));
@@ -107,6 +138,7 @@ export class FloraView {
 
   glb() {
     if (!this.plant) return null;
+    if (this.plant.asset) return null;            // the hand-made version: its GLBs are in design/vesper/flora/<id>/
     return toGLB(this.plant, this.plant.species);
   }
 

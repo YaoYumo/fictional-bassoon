@@ -9,13 +9,15 @@ import {
   C, S, PI, TAU, Y, abs, add, at, bead, bezier, clip, cross, dot, finish, fork, lerp3, max, min, mix, mul, pow,
   rad, rng, sheet, smooth, sub, twig, unit, mesh, exp,
 } from './kit.js';
+import { ASSET_DIR, placeLeaves, defaults as assetDefaults } from './wind-harp-asset.js';
 
 export const mats = [['Membrane • lamina', 0.05, 0.38], ['Rope bark', 0, 0.62], ['Claw roots', 0, 0.74], ['Condensation', 0.22, 0.125]];
 
 const BARK = [0.205, 0.125, 0.072], COPPER = [0.62, 0.38, 0.15], MEMBRANE = [0.105, 0.30, 0.235], TIPS = [0.25, 0.42, 0.27];
 
 export function make(opts = {}) {
-  const config = Object.assign({ seed: 4410, height: 4, wind: 0.7, humidity: 70, fronds: 0, roots: true, dew: true, lod: 0 }, opts);
+  const config = Object.assign({ seed: 4410, height: 4, wind: 0.7, humidity: 70, roots: true, dew: true, lod: 0 }, opts);
+  if (config.fronds > 36) config.fronds = Math.round(config.fronds / 3);   // the asset version counts single leaves
   const { height, wind, humidity, roots, dew, lod } = config;
   const seed = config.seed >>> 0, r = rng(seed), wet = clip(humidity / 100);
   const H = clip(height, 2.5, 5.5) * 100;
@@ -131,15 +133,19 @@ export function make(opts = {}) {
   return out;
 }
 
+// The viewer shows the hand-made version (trunk + procedurally hung leaves, wind-harp-asset.js)
+// when design/vesper/flora/windHarp/ is there; make() above is the fallback and the game's LOD source.
 export const species = {
   id: 'windHarp', zh: '风梳木', en: 'Wind Harp',
-  defaults: { seed: 4410, height: 4, wind: 0.7, humidity: 70, fronds: 0, roots: true, dew: true, lod: 0 },
+  defaults: { ...assetDefaults },
   seeds: [4410, 77, 902, 3141, 515, 2024],
   params: [
     { key: 'height', zh: '株高 (m)', min: 3, max: 5, step: 0.1 },
-    { key: 'wind', zh: '常年风力', min: 0, max: 1, step: 0.05, note: '弯曲主干记录常年风向' },
-    { key: 'humidity', zh: '雾量', min: 0, max: 100 },
-    { key: 'fronds', zh: '叶束数量', min: 0, max: 36, note: '0 = 随种子' },
+    { key: 'wind', zh: '常年风力', min: 0, max: 1, step: 0.05, note: '叶片顺风飘出的程度和方向集中度' },
+    { key: 'gust', zh: '当下风向 (°)', min: -180, max: 180, step: 5, note: '相对常年风向；悬垂叶尖指向当下风向，与主干弯向相反时说明风已转向' },
+    { key: 'humidity', zh: '雾量', min: 0, max: 100, note: '雾多叶片更密、更长、更润' },
+    { key: 'fronds', zh: '叶片数量', min: 0, max: 200, step: 5, note: '0 = 随种子' },
   ],
+  asset: { dir: ASSET_DIR, place: placeLeaves },
   make, mats,
 };
