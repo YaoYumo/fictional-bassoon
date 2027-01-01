@@ -80,20 +80,29 @@ const SEA_WIND_GLSL = /* glsl */`
 // sets. Over steep ground (cliffs) and flat (a still lagoon) there are none.
 const SHORE_GLSL = /* glsl */`
   uniform float shoreA0, shoreC, shorePhase;
+  #define SHELF_K 0.0012
   float shoreShare(float depth, float slope) {
-    return (1.0 - smoothstep(3.0, 8.0, depth)) * (1.0 - smoothstep(0.05, 0.15, slope)) * smoothstep(0.0002, 0.0006, slope) * smoothstep(0.0, 0.6, depth);
+    return (1.0 - smoothstep(4.0, 9.0, depth)) * (1.0 - smoothstep(0.06, 0.2, slope)) * smoothstep(0.0002, 0.0006, slope) * smoothstep(0.0, 0.3, depth);
   }
   // the slope it gives the surface; its height, how near breaking, the phase.
   // depth: the water's own (m); depthC, gradSmooth: the depth of the ground
   // seen ~2 km coarse (terrain-field.js: the same wherever a tile asks, so
   // that the crests run on from one tile into the next), for the phase
   vec3 shoreWave(vec3 p, float depth, float depthC, vec3 gradSmooth, float fpM, out float eta, out float brk, out float ph) {
-    float w = shoreShare(depthC, length(gradSmooth)) * smoothstep(0.0, 0.3, depth);
+    // where the smoothed ground still stands (just) above the sea, the water's
+    // own depth, only its last few centimetres (deeper, the fine relief's
+    // hollows would ring themselves with crests)
+    depthC = max(depthC, min(depth, 0.15));
+    float slope = length(gradSmooth);
+    float w = shoreShare(depthC, slope) * smoothstep(0.0, 0.3, depth);
     eta = 0.0; brk = 0.0; ph = 0.0;
     if (w <= 0.0) return vec3(0.0);
-    float sq = sqrt(max(depthC, 0.03));
-    ph = shoreC * sq + shorePhase;
-    vec3 gph = gradSmooth * (0.5 * shoreC / sq);          // the phase's gradient (seaward)
+    // the phase across the shelf as it shelves here (shoreC is for this
+    // world's usual 1 in 800): the wave's length at each depth comes out true
+    // however steep the shore, ~40 m over a metre of water
+    float sq = sqrt(max(depthC, 0.03)), sk = SHELF_K / clamp(slope, SHELF_K / 3.0, SHELF_K * 12.0);
+    ph = shoreC * sk * sq + shorePhase;
+    vec3 gph = gradSmooth * (0.5 * shoreC * sk / sq);          // the phase's gradient (seaward)
     float kl = length(gph), fade = 1.0 - smoothstep(0.08, 0.25, fpM * kl / 6.2831853);
     // sets, and crests broken along their length: higher and lower stretches
     // of the shore some 100-400 m long, wandering slowly
@@ -350,7 +359,7 @@ export class Sea {
       // the shore: a swell's period, the usual shelf; ~0.4 m out where it begins to feel the bottom
       const sw = this.trains.find((t) => !t.wind), lat = Math.asin(THREE.MathUtils.clamp(this.anchor.y, -1, 1));
       this.shoreOmega = sw.omega; U.shoreC.value = 2 * sw.omega / (SHELF * Math.sqrt(GRAVITY));
-      U.shoreA0.value = 0.12 + 0.1 * seaWindAmp(lat, zonal);
+      U.shoreA0.value = 0.3 + 0.2 * seaWindAmp(lat, zonal);
     } else if (this.anchor.angleTo(under) > 20e3 / radius) {
       // move the anchor, and the phases with it, so that nothing moves on the water
       const delta = this.anchor.clone().sub(under).multiplyScalar(radius);

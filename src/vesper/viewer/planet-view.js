@@ -176,6 +176,48 @@ const RIVER_FLOW_GLSL = /* glsl */`
   }
 `;
 
+// 盐闪 close by: in cells 60 m across, each now and then (one slot of 0.7 s
+// in twenty, so over a few hundred metres of flat one every second or two) a
+// spark of a few strokes; each stroke a jagged arc 2-9 m
+// long lying on the crust, with a branch, re-forked stroke by stroke. Returns
+// the arc's own light (never thinner than most of a pixel, and fainter then)
+// and the light it throws on the ground, gone within a few metres.
+const DISCHARGE_GLSL = /* glsl */`
+  // the distance from q (metres, from the arc's start, x along it) to a
+  // jagged arc of length L, pinned at its ends
+  float arcDist(vec2 q, float L, float seed) {
+    float t = clamp(q.x / L, 0.0, 1.0);
+    float off = (gNoise(vec2(t * 5.0, seed)) + 0.5 * gNoise(vec2(t * 13.0, seed + 3.0)) + 0.25 * gNoise(vec2(t * 31.0, seed + 7.0)) - 0.875) * L * 0.5 * sin(3.14159 * t);
+    return length(vec2(q.x - t * L, q.y - off));
+  }
+  vec2 saltArcs(vec2 P, float time, float fpM) {
+    const float CELL = 60.0, EVENT = 0.7;
+    vec2 cb = floor(P / CELL); float core = 0.0, light = 0.0;
+    for (int j = -1; j <= 1; j++) for (int i = -1; i <= 1; i++) {
+      vec2 cell = cb + vec2(float(i), float(j));
+      float ph = gHash21(cell + 4.2) * 97.0, slot = floor(time / EVENT + ph);
+      if (gHash21(cell + vec2(slot * 0.731, slot * 1.37)) < 0.95) continue;
+      float te = fract(time / EVENT + ph), stroke = floor(te * 14.0);
+      float fl = step(0.4, gHash21(cell + vec2(stroke, slot))) * (1.0 - smoothstep(0.75, 1.0, te));
+      if (fl <= 0.0) continue;
+      vec2 hh = gHash22(cell + slot), c0 = (cell + 0.2 + 0.6 * gHash22(cell + slot + 9.0)) * CELL;
+      float L = 2.0 + 7.0 * hh.x, an = hh.y * 6.2832, seed = slot * 3.7 + stroke * 0.37;
+      vec2 ax = vec2(cos(an), sin(an)), ay = vec2(-ax.y, ax.x), r = P - c0 + ax * L * 0.5;
+      vec2 q = vec2(dot(r, ax), dot(r, ay));
+      float dm = arcDist(q, L, seed);
+      // a branch off it, a little under half as long, at 30-60 degrees
+      float tb = 0.3 + 0.3 * hh.y, bb = (hh.x - 0.5) > 0.0 ? 1.0 : -1.0, ab = bb * (0.5 + 0.5 * hh.x);
+      vec2 bx = vec2(cos(ab), sin(ab)), by = vec2(-bx.y, bx.x), qb = q - vec2(tb * L, 0.0);
+      float db = arcDist(vec2(dot(qb, bx), dot(qb, by)), 0.45 * L, seed + 11.0);
+      float dist = min(dm, db + 0.02);
+      float wc = max(0.03, 0.7 * fpM);
+      core += fl * exp(-dist * dist / (wc * wc)) * min(1.0, 0.05 / wc) * (dm <= db ? 1.0 : 0.6);
+      light += fl * (0.9 / (1.0 + dist * dist * 1.5)) * exp(-dist / 3.0);
+    }
+    return vec2(core, light);
+  }
+`;
+
 const PLANET_FS = /* glsl */`
   ${COMMON}
   ${CLOUD_GLSL}
@@ -189,6 +231,7 @@ const PLANET_FS = /* glsl */`
   uniform float flowShow;
   ${GROUND_GLSL}
   ${RIVER_FLOW_GLSL}
+  ${DISCHARGE_GLSL}
   #endif
   uniform vec3 habMaskA; uniform vec2 habMaskB;
   uniform vec3 tint0, tint1, tint2, tint3, tint4;
@@ -199,6 +242,7 @@ const PLANET_FS = /* glsl */`
   varying vec3 vAlbedo, vNormal, vFlow, vDetail, vSeabed; varying float vH, vDc; varying vec4 vRiv;
   #endif
   const vec3 SKY = vec3(0.30, 0.56, 1.0), SUN = vec3(1.0, 0.96, 0.9);
+  const vec3 SILT = vec3(0.07, 0.06, 0.042);    // a river's muddy water (and its plume off the mouth)
   float heightOf(vec3 d) {
     vec2 uv = vec2(atan(d.x, d.z) / (2.0 * PI) + 0.5, asin(clamp(d.y, -1.0, 1.0)) / PI + 0.5);
     return max(textureLod(heightMap, uv, 0.0).r, 0.0);
@@ -245,7 +289,9 @@ const PLANET_FS = /* glsl */`
         if (fpD < 1.2) {
           vec2 P = vec2(dot(vDetail, detE), dot(vDetail, detN));
           float bank = step(0.5, vRiv.z) * (1.0 - smoothstep(3.0, 25.0, vRiv.y));
-          spark = groundDetail(P, d, lat, fpD, m1, bank, steep, albedo, n, normalize(camPos - vPos), sunDir, cloudTime);
+          // the sea's shore: the last few metres above it
+          float coast = (1.0 - smoothstep(1.0, 4.0, h)) * (1.0 - steep);
+          spark = groundDetail(P, d, lat, fpD, m1, bank, steep, coast, albedo, n, normalize(camPos - vPos), sunDir, cloudTime);
         }
       }
     }
@@ -326,7 +372,10 @@ const PLANET_FS = /* glsl */`
         vec3 cur = currentAt(l, d); float cs = length(cur);
   #ifdef TILE
         // off a river's mouth its outflow spreads into the sea (terrain-field.js)
-        cur += vFlow; float plume = smoothstep(0.03, 0.4, length(vFlow));
+        // its silt: as thick as the river's at the mouth, thinning as the jet
+        // slows and spreads, its edge soft and a little ragged
+        cur += vFlow;
+        float plume = smoothstep(0.0, 1.0, length(vFlow) / 0.35 + 0.25 * (carried(wp / 40.0, vFlow * 0.3, 20.0, fpM / 40.0) - 0.0) - 0.05) * 0.95;
   #endif
         // from orbit: patches of rough and smooth water drawn out along the
         // current (sped up 5000x over a 24 s cycle, ~40 km across, so a cycle
@@ -340,6 +389,21 @@ const PLANET_FS = /* glsl */`
         // shortening and steepening until it breaks
         float depth = -h;
         sg = shoreWave(wp, depth, vDc, vSeabed, fpM, sEta, sBrk, sPh);
+        // none where the contours bend tightly (about a hollow or a shoal some
+        // tens of metres across on a shelf this flat the crests would ring it,
+        // which no sea does): the contours' curvature, the divergence of their
+        // normal, from how it changes across the pixel
+        {
+          vec2 nU = normalize(vec2(dot(vSeabed, detE), dot(vSeabed, detN)) + 1e-7);
+          vec2 px_ = dFdx(P), py_ = dFdy(P), nx_ = dFdx(nU), ny_ = dFdy(nU);
+          float det = px_.x * py_.y - px_.y * py_.x;
+          if (abs(det) > 1e-12) {
+            // dn/dP = [nx ny] * inverse([px py]); its trace
+            float kap = (nx_.x * py_.y - ny_.x * px_.y + ny_.y * px_.x - nx_.y * py_.x) / det;
+            float ringK = 1.0 - smoothstep(0.005, 0.016, abs(kap));
+            sg *= ringK; sEta *= ringK; sBrk *= ringK;
+          }
+        }
         deepK = 1.0 - 0.35 * shoreShare(vDc, length(vSeabed));
   #endif
         vec3 g = seaSlope(d, wp, fpM, amp, deepK, sig2, eta) + sg; eta += sEta;
@@ -356,10 +420,10 @@ const PLANET_FS = /* glsl */`
         base = mix(vec3(dot(col, vec3(0.3, 0.5, 0.2))), col, 0.8) * vec3(0.62, 0.62, 0.68);
   #ifdef TILE
         // the river's silt carried out in its plume
-        base = mix(base, vec3(0.05, 0.042, 0.03) * lit, plume * 0.45);
+        base = mix(base, SILT * lit, plume);
         // the shallows: a sandy bed through clear water, lost some 4 m down
         // (less where the river's silt comes out)
-        depthW = depth; clear = mix(4.0, 0.9, plume); absorb = vec3(0.38, 0.09, 0.06);
+        depthW = depth; clear = mix(4.0, 0.9, plume); absorb = mix(vec3(0.38, 0.09, 0.06), vec3(0.12, 0.18, 0.32), plume);
         bedCol = vec3(0.30, 0.25, 0.18) * lit;   // wet sand
   #endif
         // whitecaps: where the wind is strong, on the highest crests of a wave
@@ -393,7 +457,8 @@ const PLANET_FS = /* glsl */`
           float brkUp = carried(wp / 9.0, cur * (6.0 / 9.0), 6.0, fpM / 9.0), lace = carried(wp / 2.0 + 3.0, cur * 3.0, 6.0, fpM / 2.0);
           float line = max(curl, bore) * smoothstep(-0.25, 0.2, brkUp + 0.3 * sBrk) * smoothstep(-0.2, 0.15, lace);
           line = mix(line, 0.22, smoothstep(0.12, 0.35, aw));
-          float old = smoothstep(0.0, 0.3, lace + 0.15) * 0.25;
+          // the old foam left in the surf zone, in streaks and patches
+          float old = smoothstep(0.0, 0.3, lace + 0.15) * (0.25 + 0.3 * smoothstep(0.0, 0.5, brkUp));
           foam = max(foam, max(line, old) * sBrk * surfSeen);
         }
         // the wash: a band a few metres wide at the water's edge (how far from
@@ -409,7 +474,7 @@ const PLANET_FS = /* glsl */`
       } else {
         // a river: muddy water, its surface carried down it at its own pace
         float sp = length(rflow);
-        vec3 silt = vec3(0.07, 0.06, 0.042);
+        vec3 silt = SILT;
   #ifdef TILE
         // the current: the tiles' mean field and the eddies on it, as big as
         // about 0.3 of the river is wide
@@ -437,10 +502,6 @@ const PLANET_FS = /* glsl */`
         foam = rapid * smoothstep(0.55, 0.8, streak) * fs + smoothstep(0.88, 1.0, across) * smoothstep(0.5, 0.75, streak) * 0.3 * fq * moving;
         foam = mix(rapid * 0.15, foam, fs);
         bedCol = col;
-        // boils: lighter patches where the eddies bring the silt up, carried down it
-        float bc = 18.0, b0 = fract(seaTime / bc), b1 = fract(seaTime / bc + 0.5), bw = 1.0 - abs(2.0 * b0 - 1.0);
-        float boil = mix(gNoise((P - f2 * bc * (b1 - 0.5)) / (2.0 * Le) + 5.0), gNoise((P - f2 * bc * (b0 - 0.5)) / (2.0 * Le)), bw);
-        silt *= 0.8 + 0.45 * smoothstep(0.3, 0.8, boil) * moving * gFade(fpM, 2.0 * Le);
   #else
         sig2 = 0.0015 + 0.004 * sp;
         wn = normalize(d - ripples(d, wp, rflow, 3.0, 6.0, fpM) * (0.5 + 0.3 * sp));
@@ -459,7 +520,16 @@ const PLANET_FS = /* glsl */`
           tone += fb * ((gNoise(Pr / 0.9) - 0.5) * 0.35 + (gNoise(Pr / 0.25 + 11.0) - 0.5) * 0.2 * gFade(fpM, 0.2));
           tone += fb * caustics(Pr, seaTime, depthW) * 1.3 * smoothstep(0.0, 0.15, mu);
         }
-        base = mix(base, bedCol * tone * exp(-depthW * absorb), seen);
+        vec3 bedK = vec3(tone);
+        // the shore's cobbles and boulders carry on under the shallows
+        if (h < 0.0 && gFade(fpM, 2.6) > 0.0) {
+          vec2 gB = vec2(0.0); float cl = clamp(gNoise(Pr / 9.0 + 3.1) * 0.75 + gNoise(Pr / 31.0 + 8.2) * 0.6 - 0.2, 0.0, 1.0);
+          float dens = (1.0 - smoothstep(0.5, 2.5, depthW)) * (0.06 + 0.4 * cl * cl) * (1.0 - smoothstep(0.03, 0.3, length(vFlow)));
+          bedK *= mix(vec3(1.0), gStones(Pr, 2.6, 113.0, dens, fpM, vec3(0.0), gB), gFade(fpM, 2.6));
+          // their domes lit from the sun's side
+          bedK *= clamp(1.0 - 0.6 * dot(gB, vec2(dot(sunDir, detE), dot(sunDir, detN))), 0.45, 1.6);
+        }
+        base = mix(base, bedCol * bedK * exp(-depthW * absorb), seen);
       }
   #endif
       float fres = 0.02 + 0.98 * pow(1.0 - max(dot(wn, v), 0.0), 5.0);
@@ -523,22 +593,23 @@ const PLANET_FS = /* glsl */`
       seen = mix(seen, col * Ta + ins, inAir);
     }
     col = seen;
-    // 盐闪 (world.js atmosphere.discharge): at night over the salt flat, brief
-    // blue-white corona flickers where the dry wind lifts the salt; ~6 km
-    // cells, each lit for a sixth of a second now and then
+    // 盐闪 (world.js atmosphere.discharge): at night over the salt flat, where
+    // the dry wind lifts the salt, now and then a spark crawls over the crust:
+    // a jagged blue-white arc a few metres long, flickering for under a
+    // second, that lights only the ground about it (DISCHARGE_GLSL saltArcs)
+  #ifdef TILE
     float saltA = acos(clamp(dot(d, saltCentre), -1.0, 1.0));
-    if (saltA < 0.24 && h >= 0.0) {
+    if (saltA < 0.24 && h >= 0.0 && fpM < 20.0) {
       float night = 1.0 - smoothstep(-0.12, 0.02, mu);
-      float salty = smoothstep(0.42, 0.62, dot(albedo, vec3(0.3, 0.5, 0.2))) * (1.0 - smoothstep(0.17, 0.24, saltA));
+      // the salt crust as the ground's detail knows it (ground-detail.js)
+      float salty = smoothstep(0.20, 0.34, dot(vAlbedo, vec3(0.3, 0.5, 0.2))) * smoothstep(0.02, 0.07, vAlbedo.r - vAlbedo.b) * (1.0 - smoothstep(0.17, 0.24, saltA));
       if (night * salty > 0.0) {
-        vec3 q = d * (radiusM / 6000.0), cell = floor(q);
-        float slot = floor(cloudTime * 6.0 + hash13(cell) * 97.0);
-        float on = step(0.997, hash13(cell + vec3(slot * 0.731, slot * 1.37, 0.0)));
-        vec3 at = (cell + 0.25 + 0.5 * vec3(hash13(cell + 3.1), hash13(cell + 7.7), hash13(cell + 1.3))) * (6000.0 / radiusM);
-        float r = length(d - at) * radiusM, size = max(250.0, 1.8 * fpM);
-        col += vec3(0.55, 0.7, 1.0) * on * night * salty * exp(-r * r / (size * size)) * 2.5;
+        vec2 ga = saltArcs(vec2(dot(vDetail, detE), dot(vDetail, detN)), cloudTime, fpM);
+        vec3 arcC = vec3(0.6, 0.75, 1.0);
+        col += (albedo * arcC * ga.y * 1.6 + arcC * ga.x * 3.0) * night * salty;
       }
     }
+  #endif
     if (habOn > 0.0) {
       vec3 a = look(habA, l).rgb * habMaskA; vec2 b = look(habB, l).rg * habMaskB;
       float lit = 0.35 + 0.65 * max(nl, 0.0);

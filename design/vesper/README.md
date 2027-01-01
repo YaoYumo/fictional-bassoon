@@ -148,12 +148,16 @@ loading screen says why.
       the storm belt of the hemisphere's westerlies, heading toward the equator and east, and a
       lower one (~140 m) from the trades, heading west and poleward.
     - At the shore (tiles), the swell turns to come in square to the depth contours. It shortens
-      as the water shoals (~70 m long over 5 m of water, ~30 m over 1 m) and steepens by Green's
-      law. It breaks at 0.78 of the depth, in sets along the coast. The contours come from the
-      coarse relief: on shelves this gentle (~1 m per km) the fine relief tangled the crests.
-      A shore much steeper or flatter than usual draws its waves too close together or too far
-      apart. Surf is drawn where they break: a white curl on the face of each crest, a foam bore
-      behind it, old foam in the surf zone and the wash at the edge.
+      as the water shoals (~40 m long over 1 m of water, whatever the shore's slope: the phase
+      is taken across the shelf as it shelves there) and steepens by Green's law, up to ~1 m
+      high. It breaks at 0.78 of the depth, in sets along the coast, so a gentle shore has rows
+      of breakers one behind another. The contours come from the relief smoothed over ~2 km
+      (the field at four times COARSE, which finds the shoreline to centimetres of depth): the
+      fine relief's bumps tangled the crests; farther out it goes over to the relief twice as
+      fine as COARSE, and where the contours still bend tightly about a hollow or a shoal the
+      crests fade, so they do not ring it. The tiles' vertices rise and fall with them. Surf
+      is drawn where they break: a white curl on the face of each crest, a foam bore behind it,
+      old foam in streaks and patches over the surf zone, and the wash at the edge.
     At 0.17 g the waves are slow: a 55 m wave has a 14 s period. They are laid out around an anchor under the camera, which follows it and
     carries the phases over, so the sea never jumps. Each train is drawn only as fine as a pixel
     can hold. What it cannot hold becomes the roughness of the sun's glint (a Beckmann lobe).
@@ -184,13 +188,18 @@ loading screen says why.
       the current and the wind, carried in two phases that cross-fade so they never stretch.
       Still water (under ~0.1 m/s) carries only the wind's ripples. Only rapids (over ~1.4 m/s)
       get foam.
-    - Boils: lighter patches of silt, a couple of river widths across, carried downstream.
+    - No patches of another colour: the muddy water is one colour, paler only where the bed
+      shows through at the banks.
     - Through the water: the bed shows through, displaced along the surface's tilt in
       proportion to the depth (refraction), crossed by caustics (a net of light that crawls over
       it, 40% as bright at 4 m) and darkened by silt the deeper it is.
     - Glints: the sun's glint off the ripples, as on the sea.
-    The sea shallows use the same bed, refraction and caustics, over sand. The wash runs up and
-    back a few metres at the water's edge, broken into a lace.
+    The sea shallows use the same bed, refraction and caustics, over sand, with the shore's
+    cobbles and boulders carrying on under the first couple of metres of water. The wash runs
+    up and back a few metres at the water's edge, broken into a lace.
+    - The mouth: off it the river's water runs on into the sea as its plume, as muddy as the
+      river (the same colour and the same murk) where it leaves and thinning as the jet slows
+      and spreads, its edge soft and a little ragged, so the river fades into the sea.
   - River markers (the 河流标记 checkbox): each river has a name label, which sits halfway along
     the river from orbit and on the nearest stretch below ~265 km. Within ~1,270 km there are also
     labels for its source and its mouth. Clicking one shows its length and both ends. The course
@@ -228,13 +237,21 @@ loading screen says why.
     skies for several sun heights from the same model in JS. The test `the sky: …` holds the
     colours.
   - Ground underfoot (tiles, below ~1.2 m a pixel), chosen from the place's colour and slope:
-    - gravel (砂砾): pebbles ~0.4 m and cobbles ~1.3 m, thicker on river banks;
+    - gravel (砂砾): stones at four scales (grit ~0.16 m, pebbles ~0.45 m, cobbles ~1.3 m,
+      boulders ~3.2 m apart). Each stone has its own size (more small than large), outline (an
+      ellipse up to 1.9:1 with lobes, turned its own way), dome (flat slab to round cobble) and
+      tone (one in four grey or dark basalt). They lie in clusters and bare patches tens of
+      metres across, each with its shadow on the ground and a dark seam where it meets it.
+      Thicker on river banks;
+    - the sea's shore (the last ~4 m above it): cobbles ~0.9 m and boulders ~2.6 m apart strewn
+      along it in clusters;
     - rubble (碎石) on steep slopes: angular blocks ~2.2 m, each face tilted its own way;
     - salt (盐晶) on the bright, warm flats: polygons ~3.5 m with raised ridges, and crystals that
       glint one by one (ice glitters less);
-    - sand (风沙) in hollows: ripples ~0.6 m and megaripples ~4 m across the zonal wind, gentle
-      upwind and steep downwind; where the wind is strong, pale streamers of blowing sand race
-      over the ground at ~5 m/s.
+    - sand (风沙) in hollows: ripples ~0.6 m and low megaripples ~4.5 m across the zonal wind,
+      gentle upwind and steep downwind. They are not rows: the crests wind and fork, die out
+      here and there and leave bare patches. Where the wind is strong, gusts ~60 m across sweep
+      through at ~6 m/s carrying ragged sheets of drifting sand, pushed about as they go.
     Each fades out before a pixel can alias it. The coordinates are metres in the tangent plane
     of an origin near the camera, from the view matrix: positions about the planet's centre in
     single precision hold only ~6–12 cm. The pixel footprint on the tiles comes from the same
@@ -269,7 +286,10 @@ loading screen says why.
 - **Discharge** (`world.js` `atmosphere.discharge`): this is not in the Atlas. It was added on request
   and stays regional. The thin air breaks down at a lower voltage, and wind-blown salt and dust charge
   by friction, while the humid fog coasts bleed the charge away. The viewer shows two of its three places:
-  - at night, brief blue-white corona flickers over the 白脊盐原 (盐闪);
+  - at night over the 白脊盐原 (盐闪, drawn on the near tiles): now and then a spark crawls over
+    the crust, a jagged blue-white arc 2–9 m long with a branch, flickering a few strokes over
+    ~0.7 s. It lights only the ground within a few metres. One 60 m cell in twenty fires in each
+    0.7 s slot, so over a few hundred metres of flat there is one every second or two;
   - lightning in the southern storm belt's thick cloud (−30° to −62°), seen on the night side, in
     the flat deck only.
   - The third place, point discharge in the dry eastern wind gaps, is lore only.

@@ -146,7 +146,7 @@ const habMask = {};
 for (const s of meta.species) {
   habMask[s.id] = true;
   const row = document.createElement('label'); row.className = 'row';
-  row.innerHTML = `<input type="checkbox" checked data-id="${s.id}" /><i class="sw" style="background:${TINTS[s.id]}"></i>${s.zh} <span class="note">${s.en}</span>`;
+  row.innerHTML = `<input type="checkbox" checked data-id="${s.id}" /><i class="sw" style="background:${TINTS[s.id]}"></i><span class="nm">${s.zh}</span> <span class="note">${s.en}</span>`;
   $('hab-list').appendChild(row);
 }
 function applyHab() {

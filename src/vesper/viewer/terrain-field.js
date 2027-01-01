@@ -97,7 +97,7 @@ export function faceDir(face, a, b, out) {
  * centimetre), dir (3), h (metres), grad (3, the tangent gradient of the
  * height in m/m: the normal is up − grad), hc and gradc (the same for the
  * relief only as fine as COARSE, which the viewer exaggerates; under the
- * sea the field's own heights at COARSE, for the shore's waves),
+ * sea the field's own heights at 4 × COARSE, for the shore's waves),
  * rgb (sRGB bytes, 4), skirt (metres to hang down, 0 on the tile itself).
  */
 export function buildTile(field, { face, level, ix, iy, N = 32 }) {
@@ -139,12 +139,16 @@ export function buildTile(field, { face, level, ix, iy, N = 32 }) {
   const rel = new Float32Array(nv * 3), dir = new Float32Array(nv * 3), h = new Float32Array(nv), grad = new Float32Array(nv * 3), rgb = new Uint8Array(nv * 4), skirt = new Float32Array(nv);
   const hc = new Float32Array(nv), gradc = new Float32Array(nv * 3), c = [0, 0, 0];
   const riv = new Float32Array(nv * 4), flow = new Float32Array(nv * 3);
-  // under the sea, the depth seen ~3 km coarse, asked of the field itself at
-  // each vertex: the same wherever a tile asks, so that the shore's waves
-  // (water.js), whose crests follow its contours, run on from tile to tile
+  // under the sea, the depth smoothed over ~2 km (the relief four times as
+  // fine as COARSE: it finds the shoreline to within centimetres of depth
+  // but none of the fine bumps), farther out (past ~1-2.5 m) going over to
+  // the relief twice as fine as COARSE, whose contours close on themselves
+  // less (else the crests ring every hollow), asked of the field itself at each vertex:
+  // the same wherever a tile asks, so that the shore's waves (water.js),
+  // whose crests follow its contours, run on from tile to tile
   let SH = null;
   for (let k = 0; k < ring * ring; k++) if (H[k] < 0) { SH = new Float64Array(ring * ring); break; }
-  if (SH) { const q = {}; for (let k = 0; k < ring * ring; k++) { q.x = D[3 * k]; q.y = D[3 * k + 1]; q.z = D[3 * k + 2]; SH[k] = field.height(q, COARSE); } }
+  if (SH) { const q = {}; for (let k = 0; k < ring * ring; k++) { q.x = D[3 * k]; q.y = D[3 * k + 1]; q.z = D[3 * k + 2]; const h4 = field.height(q, COARSE * 4), w = smooth(0.8, 2.5, -h4); SH[k] = w > 0 ? h4 + (field.height(q, COARSE * 2) - h4) * w : h4; } }
   const near = field.rivers ? riversNear(field.rivers, C, (Math.PI / 2) / (1 << level) * 0.75 + 30e3 / R) : null;
   const bend = near ? channelField(D, RV, FX, FY, FZ, HW, ring, R, spacing * R) : null;
   // the tangent gradient of heights A (m/m) at ring index k, from the neighbours' positions
@@ -385,7 +389,7 @@ function outflow(mouths, x, y, z, R, flow, o) {
     if (out < -hw || out > 100 * hw) continue;
     const lx = y * tz - z * ty, ly = z * tx - x * tz, lz = x * ty - y * tx, side = px * lx + py * ly + pz * lz;
     const wide = hw + 0.12 * Math.max(out, 0), uc = m.speed * Math.min(1, Math.sqrt(8 * hw / Math.max(out, 1))) * (1 - smooth(40 * hw, 90 * hw, out)) * smooth(-hw, 0, out);
-    const u = uc * Math.exp(-((side / wide) ** 2)); if (u < 0.01 || u <= bestU) continue;
+    const u = uc * Math.exp(-((side / wide) ** 2)); if (u < 0.003 || u <= bestU) continue;
     bestU = u;
     let ex = tx + lx * 0.3 * side / wide, ey = ty + ly * 0.3 * side / wide, ez = tz + lz * 0.3 * side / wide;
     const dt = ex * x + ey * y + ez * z; ex -= dt * x; ey -= dt * y; ez -= dt * z; const k = u / (Math.hypot(ex, ey, ez) || 1);
