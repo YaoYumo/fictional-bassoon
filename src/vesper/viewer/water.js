@@ -196,7 +196,7 @@ export const WAVE_VS_GLSL = /* glsl */`
   ${SEA_WIND_GLSL}
   ${SHORE_GLSL}
   // depth (m, > 0), that of the ground seen ~2 km coarse and its gradient, the vertices' spacing (m)
-  float seaHeightVS(vec3 d, float depth, float coarse, vec3 gradDepth, float windK, float spacing) {
+  float seaHeightVS(vec3 d, float depth, float coarse, vec3 gradDepth, float windK, float spacing, float ringK) {
     vec3 p = (d - waveAnchor) * radiusM; float eta = 0.0, sEta, sBrk, sPh;
     shoreWave(p, depth, coarse, gradDepth, spacing, sEta, sBrk, sPh);
     float deepK = 1.0 - 0.35 * shoreShare(coarse, length(gradDepth));
@@ -206,7 +206,7 @@ export const WAVE_VS_GLSL = /* glsl */`
       float ph = k * dot(K.xyz, p) - waveP[i].x;
       eta += a * f * (sin(ph) - 0.125 * cos(2.0 * ph));
     }
-    return eta * smoothstep(0.0, 4.0, depth) + sEta * smoothstep(0.0, 0.5, depth);
+    return eta * smoothstep(0.0, 4.0, depth) + sEta * ringK * smoothstep(0.0, 0.5, depth);
   }
 `;
 

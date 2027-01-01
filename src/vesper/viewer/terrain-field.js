@@ -98,14 +98,40 @@ export function faceDir(face, a, b, out) {
  * height in m/m: the normal is up − grad), hc and gradc (the same for the
  * relief only as fine as COARSE, which the viewer exaggerates; under the
  * sea the field's own heights at 4 × COARSE, for the shore's waves),
- * rgb (sRGB bytes, 4), skirt (metres to hang down, 0 on the tile itself).
+ * rgb (sRGB bytes, 4), skirt (metres to hang down, 0 on the tile itself),
+ * hp (the parent tile's surface there: its heights at its own detail at
+ * every other vertex, and along its triangles between them).
  */
+// The finest relief a tile asks for, per radian of its vertex spacing: the
+// octaves up to half this come in whole (src/noise.js frequencyBlend).
+export const TILE_DETAIL = 2.86;
 export function buildTile(field, { face, level, ix, iy, N = 32 }) {
   const n1 = N + 1, ring = N + 3, size = 2 / (1 << level), a0 = -1 + ix * size, b0 = -1 + iy * size;
   // angular spacing at the face centre is the widest: cap the detail to it
-  const spacing = (Math.PI / 2) / (1 << level) / N, freq = Math.min(field.fullMaxFreq, 2.86 / spacing);
+  const spacing = (Math.PI / 2) / (1 << level) / N, freq = Math.min(field.fullMaxFreq, TILE_DETAIL / spacing);
   const D = new Float64Array(ring * ring * 3), H = new Float64Array(ring * ring), HC = new Float64Array(ring * ring), d = { x: 0, y: 0, z: 0 };
   const G = field._ground && freq < field.fullMaxFreq ? new Array(ring * ring) : null, own = field._ground;
+  // the parent's surface at each vertex (for the morph toward it, terrain-tiles.js):
+  // its heights, at its own detail, at every other vertex, and between them
+  // along its triangles (the diagonal from (i, j) to (i + 1, j + 1))
+  // (the parent's triangles turn as its own do, quadFlips: so its heights on
+  // its ring, one parent vertex beyond the edge as well)
+  const n1p = N + 1, HPv = new Float64Array(n1p * n1p), freqP = Math.min(field.fullMaxFreq, TILE_DETAIL / (2 * spacing));
+  const NP = N / 2, ringP = NP + 3, HPr = new Float64Array(ringP * ringP);
+  for (let J = 0; J < ringP; J++) for (let I = 0; I < ringP; I++) {
+    faceDir(face, a0 + 2 * (I - 1) / N * size, b0 + 2 * (J - 1) / N * size, d);
+    HPr[J * ringP + I] = field.height(d, freqP);
+    if (I >= 1 && J >= 1 && I <= NP + 1 && J <= NP + 1) HPv[2 * (J - 1) * n1p + 2 * (I - 1)] = HPr[J * ringP + I];
+  }
+  const flipP = quadFlips(HPr, NP);
+  for (let j = 0; j <= N; j++) for (let i = 0; i <= N; i++) {
+    if (!(i & 1) && !(j & 1)) continue;
+    const i0 = Math.min(N - 2, i & ~1), j0 = Math.min(N - 2, j & ~1), i1 = i0 + 2, j1 = j0 + 2, fx = (i - i0) / 2, fy = (j - j0) / 2;
+    const A = HPv[j0 * n1p + i0], B = HPv[j0 * n1p + i1], Cc = HPv[j1 * n1p + i0], Dd = HPv[j1 * n1p + i1];
+    HPv[j * n1p + i] = flipP[(j0 / 2) * NP + i0 / 2]
+      ? (fx + fy <= 1 ? A + fx * (B - A) + fy * (Cc - A) : Dd + (1 - fx) * (Cc - Dd) + (1 - fy) * (B - Dd))
+      : (fx >= fy ? A + fx * (B - A) + fy * (Dd - B) : A + fy * (Cc - A) + fx * (Dd - Cc));
+  }
   const RV = new Float32Array(ring * ring).fill(1e5), FX = new Float32Array(ring * ring), FY = new Float32Array(ring * ring), FZ = new Float32Array(ring * ring), HW = new Float32Array(ring * ring);
   for (let j = 0; j < ring; j++) for (let i = 0; i < ring; i++) {
     faceDir(face, a0 + (i - 1) / N * size, b0 + (j - 1) / N * size, d);
@@ -137,7 +163,7 @@ export function buildTile(field, { face, level, ix, iy, N = 32 }) {
   } else HC.set(H);
   const R = field.R, nv = n1 * n1 + 4 * N, C = faceDir(face, a0 + size / 2, b0 + size / 2, {});
   const rel = new Float32Array(nv * 3), dir = new Float32Array(nv * 3), h = new Float32Array(nv), grad = new Float32Array(nv * 3), rgb = new Uint8Array(nv * 4), skirt = new Float32Array(nv);
-  const hc = new Float32Array(nv), gradc = new Float32Array(nv * 3), c = [0, 0, 0];
+  const hc = new Float32Array(nv), gradc = new Float32Array(nv * 3), c = [0, 0, 0], hp = new Float32Array(nv);
   const riv = new Float32Array(nv * 4), flow = new Float32Array(nv * 3);
   // under the sea, the depth smoothed over ~2 km (the relief four times as
   // fine as COARSE: it finds the shoreline to within centimetres of depth
@@ -170,7 +196,7 @@ export function buildTile(field, { face, level, ix, iy, N = 32 }) {
     const cu = slopeOf(H, k, grad, 3 * o);
     if (HC === H || freq <= COARSE) gradc.set(grad.subarray(3 * o, 3 * o + 3), 3 * o); else slopeOf(HC, k, gradc, 3 * o);
     if (H[k] < 0) { slopeOf(SH, k, gradc, 3 * o); }
-    dir[3 * o] = ux; dir[3 * o + 1] = uy; dir[3 * o + 2] = uz; h[o] = H[k]; hc[o] = H[k] < 0 ? SH[k] : HC[k];
+    dir[3 * o] = ux; dir[3 * o + 1] = uy; dir[3 * o + 2] = uz; h[o] = H[k]; hp[o] = HPv[o]; hc[o] = H[k] < 0 ? SH[k] : HC[k];
     rel[3 * o] = ux - C.x; rel[3 * o + 1] = uy - C.y; rel[3 * o + 2] = uz - C.z;
     d.x = ux; d.y = uy; d.z = uz;
     if (G) { field.groundFreq = freq; field._ground = G[k]; }
@@ -178,6 +204,17 @@ export function buildTile(field, { face, level, ix, iy, N = 32 }) {
     if (G) { field.groundFreq = 0; field._ground = own; }
     rgb[4 * o] = srgb(c[0]); rgb[4 * o + 1] = srgb(c[1]); rgb[4 * o + 2] = srgb(c[2]); rgb[4 * o + 3] = 255;
     riverAt(near, ux, uy, uz, R, RV[k], FX[k], FY[k], FZ[k], spacing * R, riv, flow, o, H[k], bend, k);
+    // under the sea, into riv's first slot (no river there): how much of the
+    // shore's waves to keep, none where the smoothed depth's contours bend
+    // tightly (about a hollow or a shoal some tens of metres across, which
+    // on a shelf this flat the crests would ring as no sea does)
+    if (H[k] < 0) {
+      const s = spacing * R, e = SH[k + 1], w = SH[k - 1], nn = SH[k + ring], ss = SH[k - ring], c0 = SH[k];
+      const hx = (e - w) / (2 * s), hy = (nn - ss) / (2 * s), hxx = (e - 2 * c0 + w) / (s * s), hyy = (nn - 2 * c0 + ss) / (s * s);
+      const hxy = (SH[k + ring + 1] - SH[k + ring - 1] - SH[k - ring + 1] + SH[k - ring - 1]) / (4 * s * s), g2 = hx * hx + hy * hy;
+      const kap = g2 > 1e-14 ? Math.abs(hxx * hy * hy - 2 * hxy * hx * hy + hyy * hx * hx) / Math.pow(g2, 1.5) : 1;
+      riv[4 * o] = 1 - smooth(0.0025, 0.008, kap);
+    }
     lo = Math.min(lo, H[k]); hi = Math.max(hi, H[k]);
   }
   // a tile coarser than the ground's finest colour (gravel, pits, the beds of
@@ -196,10 +233,29 @@ export function buildTile(field, { face, level, ix, iy, N = 32 }) {
   edge.forEach((src, q) => {
     const o = n1 * n1 + q;
     for (let t = 0; t < 3; t++) { rel[3 * o + t] = rel[3 * src + t]; dir[3 * o + t] = dir[3 * src + t]; grad[3 * o + t] = grad[3 * src + t]; gradc[3 * o + t] = gradc[3 * src + t]; }
-    h[o] = h[src]; hc[o] = hc[src]; for (let t = 0; t < 4; t++) { rgb[4 * o + t] = rgb[4 * src + t]; riv[4 * o + t] = riv[4 * src + t]; } skirt[o] = hang;
+    h[o] = h[src]; hc[o] = hc[src]; hp[o] = hp[src]; for (let t = 0; t < 4; t++) { rgb[4 * o + t] = rgb[4 * src + t]; riv[4 * o + t] = riv[4 * src + t]; } skirt[o] = hang;
     for (let t = 0; t < 3; t++) flow[3 * o + t] = flow[3 * src + t];
   });
-  return { rel, dir, h, grad, hc, gradc, rgb, skirt, riv, flow, lo, hi, freq, centre: [C.x, C.y, C.z] };
+  const index = tileIndex(N, quadFlips(H, N));
+  return { rel, dir, h, hp, grad, hc, gradc, rgb, skirt, riv, flow, index, lo, hi, freq, centre: [C.x, C.y, C.z] };
+}
+
+// Which way each quad of a tile's grid is cut in two. Always the same way, a
+// crest or a gully running across the cut came out a sawtooth, a notch every
+// quad; cut along the diagonal whose middle lies nearer the surface's own
+// middle there (Catmull-Rom over the 4 x 4 heights about the quad), it
+// follows them. `Hr`: the heights on the tile's ring (N + 3 across, one
+// beyond each edge); 1 = cut from (i + 1, j) to (i, j + 1).
+const CRW = [-1 / 16, 9 / 16, 9 / 16, -1 / 16];
+export function quadFlips(Hr, N) {
+  const ring = N + 3, flip = new Uint8Array(N * N);
+  for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) {
+    let c = 0;
+    for (let b = 0; b < 4; b++) { const r = (j + b) * ring + i; c += CRW[b] * (CRW[0] * Hr[r] + CRW[1] * Hr[r + 1] + CRW[2] * Hr[r + 2] + CRW[3] * Hr[r + 3]); }
+    const k = (j + 1) * ring + i + 1, h00 = Hr[k], h10 = Hr[k + 1], h01 = Hr[k + ring], h11 = Hr[k + ring + 1];
+    flip[j * N + i] = Math.abs((h10 + h01) / 2 - c) < Math.abs((h00 + h11) / 2 - c) ? 1 : 0;
+  }
+  return flip;
 }
 
 // ---- the great rivers (tools/vesper/bake-flow.js: rivers.json)
@@ -398,11 +454,12 @@ function outflow(mouths, x, y, z, R, flow, o) {
 }
 
 /** The index buffer every tile shares (the grid, then the skirt walls). */
-export function tileIndex(N = 32) {
+export function tileIndex(N = 32, flip = null) {
   const n1 = N + 1, idx = [];
   for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) {
     const a = j * n1 + i, b = a + 1, c = a + n1, d = c + 1;
-    idx.push(a, b, d, a, d, c);
+    if (flip && flip[j * N + i]) idx.push(a, b, c, b, d, c);
+    else idx.push(a, b, d, a, d, c);
   }
   const edge = [];
   for (let i = 0; i < N; i++) edge.push(i);

@@ -51,29 +51,52 @@ const PLANET_VS = /* glsl */`
 // colours and slopes, computed by the game's own field. Positions come
 // relative to the tile's centre so that single precision holds a metre.
 const TILE_VS = /* glsl */`
-  attribute vec3 tdir, tgrad, tgradc, tflow; attribute float th, thc, tskirt; attribute vec4 trgb, triv;
+  attribute vec3 tdir, tgrad, tgradc, tflow; attribute float th, thp, thc, tskirt; attribute vec4 trgb, triv;
   uniform float exag, radiusM;
+  // the tiles' rule for detail (terrain-tiles.js): focal length (px), pixels a
+  // vertex spacing may cover, and the distances (radii) past which it grows
+  uniform vec4 lodK; uniform vec3 camPos;
   // the fine detail's own coordinates: metres from an origin near the camera
   // (single precision about the planet's centre holds only some 10 cm)
   uniform mat3 viewToPlanet; uniform vec3 camOffM;
-  varying vec3 vDir, vPos, vAlbedo, vNormal, vFlow, vDetail, vSeabed; varying float vH, vDc; varying vec4 vRiv;
+  varying vec3 vDir, vPos, vAlbedo, vNormal, vFlow, vDetail, vSeabed; varying float vH, vDc, vUp, vSk; varying vec4 vRiv;
   ${ZONAL_GLSL}
   ${WAVE_VS_GLSL}
   vec3 linear(vec3 c) { return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(0.04045, c)); }
   void main() {
+    // the morph: as a tile nears the distance where its parent takes over
+    // (the tiles' own rule, for this vertex), its ground goes over to the
+    // parent's surface, so that where a finer tile meets a coarser one the
+    // two edges meet too (no wall of skirt along a ridge, where the finer
+    // tile's extra relief stood above the coarser one)
+    // (under the sea the depth morphs too, so the seabed seen through the
+    // shallows does not step along a tile's edge)
+    float hM = th;
+    if (lodK.x > 0.0) {
+      float dist = max(length(camPos - tdir * (1.0 + max(th, 0.0) / radiusM)), 2e-6);
+      float lpx = lodK.y * max(1.0, sqrt(dist / lodK.z));
+      if (dist > lodK.w) lpx *= pow(dist / lodK.w, 1.5);
+      float r = (triv.w / radiusM) / dist * lodK.x / lpx;
+      hM = mix(th, thp, 1.0 - smoothstep(0.5, 0.62, r));
+      hM = th < 0.0 ? min(hM, -1e-3) : max(hM, 0.0);
+    }
     // exaggerate the relief as coarse as the globe's maps, and only that
-    float up = th < 0.0 ? 0.0 : th + max(thc, 0.0) * (exag - 1.0);
+    float up = th < 0.0 ? 0.0 : hM + max(thc, 0.0) * (exag - 1.0);
     float lift = (up - tskirt * exag) / radiusM;
     // the sea: its waves, near enough to have vertices for them
-    if (th < 0.0 && tskirt == 0.0) {
+    // (the skirts too: hung from the moved edge, else a gap opens between them
+    // and the globe's dark sea shows through in a line along the tile's edge)
+    if (th < 0.0) {
       float dist = length((modelViewMatrix * vec4(position, 1.0)).xyz) * radiusM;
       float amp = seaWindAmp(asin(clamp(tdir.y, -1.0, 1.0)));
-      if (dist < 3000.0) lift += seaHeightVS(tdir, -th, -thc, -tgradc, amp, dist * 0.004) / radiusM;
+      if (dist < 3000.0) lift += seaHeightVS(tdir, -th, -thc, -tgradc, amp, dist * 0.004, clamp(triv.x, 0.0, 1.0)) / radiusM;
     }
     // the depth and its gradient (m/m) of the coarse relief, for the shore's
     // waves: on so gentle a shelf the fine relief's bumps would tangle them
     vSeabed = th < 0.0 ? -tgradc : vec3(0.0); vDc = -thc;
-    vDir = tdir; vPos = tdir * (1.0 + lift); vH = th; vAlbedo = linear(trgb.rgb); vRiv = triv; vFlow = tflow;
+    // the height of this very point (down a skirt too), and 1 at a skirt's foot
+    vUp = up - tskirt * exag; vSk = tskirt > 0.0 ? 1.0 : 0.0;
+    vDir = tdir; vPos = tdir * (1.0 + lift); vH = hM; vAlbedo = linear(trgb.rgb); vRiv = triv; vFlow = tflow;
     vNormal = th < 0.0 ? tdir : normalize(tdir - tgrad - (thc > 0.0 ? tgradc * (exag - 1.0) : vec3(0.0)));
     vec4 mv = modelViewMatrix * vec4(position + tdir * lift, 1.0);
     vDetail = viewToPlanet * mv.xyz * radiusM + camOffM;
@@ -229,6 +252,7 @@ const PLANET_FS = /* glsl */`
   #ifdef TILE
   uniform vec3 detE, detN, detToWave;
   uniform float flowShow;
+  uniform vec4 lodK;
   ${GROUND_GLSL}
   ${RIVER_FLOW_GLSL}
   ${DISCHARGE_GLSL}
@@ -239,7 +263,7 @@ const PLANET_FS = /* glsl */`
   uniform float riverMark, inAir;
   varying vec3 vDir, vPos;
   #ifdef TILE
-  varying vec3 vAlbedo, vNormal, vFlow, vDetail, vSeabed; varying float vH, vDc; varying vec4 vRiv;
+  varying vec3 vAlbedo, vNormal, vFlow, vDetail, vSeabed; varying float vH, vDc, vUp, vSk; varying vec4 vRiv;
   #endif
   const vec3 SKY = vec3(0.30, 0.56, 1.0), SUN = vec3(1.0, 0.96, 0.9);
   const vec3 SILT = vec3(0.07, 0.06, 0.042);    // a river's muddy water (and its plume off the mouth)
@@ -258,16 +282,23 @@ const PLANET_FS = /* glsl */`
     // latitude's own derivatives are below single precision a few hundred
     // metres up (a pixel there moves them less than their last bit)
     float fpT = max(length(dFdx(vDetail)), length(dFdy(vDetail)));
+    // down a skirt (hung from a tile's edge to hide the crack where it meets
+    // a coarser one, seen edge-on) the footprint from the distance instead:
+    // else the water there lost its waves and glint and drew a dark seam
+    if (vSk > 0.0 && lodK.x > 0.0) fpT = length(camPos - vPos) * radiusM / lodK.x;
     vec3 albedo = vAlbedo; float h = vH;
     vec3 n = h < 0.0 ? d : normalize(vNormal);
     // close by, what the tile's vertices cannot hold: mottled ground at a few
     // scales (~60 m, ~9 m), layered rock on steep slopes, and a fine bump that
     // the sun picks out. Each scale fades out before a pixel can alias it.
     if (h >= 0.0) {
-      float fpD = fpT;
+      // the footprint along the ground: drawn flat (east and north) a pattern
+      // stretches up a steep face, and down a skirt entirely; there it fades
+      float fpD = fpT / max(dot(normalize(vNormal), d) * (1.0 - vSk), 0.05);
       if (fpD < 40.0) {
         float near = 1.0 - smoothstep(12.0, 40.0, fpD);
-        vec3 q = d * radiusM;
+        // the place in 3D (the height too: a cliff's face is not one streak)
+        vec3 q = d * (radiusM + vUp);
         float m1 = fbm(q / 60.0, 3, fpD / 60.0), m2 = fbm(q / 9.0, 3, fpD / 9.0);
         float steep = smoothstep(0.18, 0.45, 1.0 - dot(n, d));
         // rock: darker, greyer, in beds a few metres thick that wander a little
@@ -319,6 +350,40 @@ const PLANET_FS = /* glsl */`
     float skyK = 1.0 + inAir * (0.6 + 1.2 * (1.0 - smoothstep(0.0, 0.35, mu)));
     vec3 col = albedo * (sunC * nl * 2.1 + skyC * (0.05 + 0.07 * max(dot(n, d), 0.0)) * day * skyK + vec3(0.004));
     col += sunC * spark * min(nl * 4.0, 1.0);
+  #ifdef TILE
+    // the beach at the water's edge: the sand darkened by the water as high
+    // as the waves run up; over it the swash, a film of water that each wave
+    // sends up the beach and draws back (the shore's period, higher in the
+    // sets along it), its edge wandering with the sand's own small rises and
+    // laced with foam, so the sea does not stop at one clean line
+    if (h >= 0.0 && h < 0.7 && fpT < 6.0 && vRiv.y > 30.0) {
+      vec2 Pw = vec2(dot(vDetail, detE), dot(vDetail, detN));
+      float hn = h + 0.06 * (gNoise(Pw / 5.0) - 0.5) + 0.03 * (gNoise(Pw / 1.3 + 7.0) - 0.5) * gFade(fpT, 1.3);
+      float upS = 0.5 + 0.5 * sin(shorePhase - 0.6 + 1.2 * gNoise(Pw / 25.0));
+      float run = 0.015 + 0.12 * upS * upS;
+      float wetS = 1.0 - smoothstep(0.14, 0.32, hn);
+      float film = 1.0 - smoothstep(run - 0.006, run + 0.004, hn);
+      float lace = smoothstep(0.35, 0.7, gNoise(Pw / 0.8 + shorePhase) * 0.6 + gNoise(Pw / 0.25 + 3.0) * 0.4 * gFade(fpT, 0.25));
+      float edgeF = (1.0 - smoothstep(0.0, 0.02 + fpT * 0.004, abs(hn - run))) * (0.35 + 0.65 * lace) * smoothstep(0.05, 0.4, upS);
+      float sunUp = smoothstep(-0.04, 0.08, mu);
+      col *= mix(1.0, 0.58, wetS);
+      col += sunC * min(glint(d, v, sunDir, 0.03) * 0.25, 1.0) * wetS * (1.0 - film) * sunUp;   // the wet sand's sheen
+      if (film > 0.0) {
+        // the film reflects the sky as the water does
+        float fresF = 0.02 + 0.98 * pow(1.0 - max(dot(d, v), 0.0), 5.0);
+        vec3 skyF = SKY * 0.35 * day;
+        if (inAir > 0.0) {
+          vec3 rd = reflect(-v, d); rd = normalize(rd + d * max(0.03 - dot(rd, d), 0.0));
+          vec3 Tf, skf = atmScatter(vPos * radiusM + d * 2.0, rd, 1e9, sunDir, radiusM, 4, Tf);
+          skyF = mix(skyF, skf * 0.9, inAir);
+        }
+        vec3 filmC = col * 0.9 + skyF * fresF + sunC * min(glint(d, v, sunDir, 0.004) * 1.3, 5.0) * sunUp;
+        col = mix(col, filmC, film);
+      }
+      vec3 foamC = vec3(0.82, 0.85, 0.86) * (sunC * max(mu, 0.0) * 2.1 * smoothstep(-0.05, 0.12, mu) + skyC * 0.1 * day + vec3(0.004));
+      col = mix(col, foamC, clamp(edgeF, 0.0, 1.0) * 0.85);
+    }
+  #endif
   #ifdef TILE
     float fpM = max(fpT, 1e-3), px = fpM / radiusM;
   #else
@@ -389,21 +454,10 @@ const PLANET_FS = /* glsl */`
         // shortening and steepening until it breaks
         float depth = -h;
         sg = shoreWave(wp, depth, vDc, vSeabed, fpM, sEta, sBrk, sPh);
-        // none where the contours bend tightly (about a hollow or a shoal some
-        // tens of metres across on a shelf this flat the crests would ring it,
-        // which no sea does): the contours' curvature, the divergence of their
-        // normal, from how it changes across the pixel
-        {
-          vec2 nU = normalize(vec2(dot(vSeabed, detE), dot(vSeabed, detN)) + 1e-7);
-          vec2 px_ = dFdx(P), py_ = dFdy(P), nx_ = dFdx(nU), ny_ = dFdy(nU);
-          float det = px_.x * py_.y - px_.y * py_.x;
-          if (abs(det) > 1e-12) {
-            // dn/dP = [nx ny] * inverse([px py]); its trace
-            float kap = (nx_.x * py_.y - ny_.x * px_.y + ny_.y * px_.x - nx_.y * py_.x) / det;
-            float ringK = 1.0 - smoothstep(0.005, 0.016, abs(kap));
-            sg *= ringK; sEta *= ringK; sBrk *= ringK;
-          }
-        }
+        // none where the contours bend tightly (terrain-field.js: the share
+        // kept, in the river slot, which the sea does not use)
+        float ringK = clamp(vRiv.x, 0.0, 1.0);
+        sg *= ringK; sEta *= ringK; sBrk *= ringK;
         deepK = 1.0 - 0.35 * shoreShare(vDc, length(vSeabed));
   #endif
         vec3 g = seaSlope(d, wp, fpM, amp, deepK, sig2, eta) + sg; eta += sEta;
@@ -424,7 +478,15 @@ const PLANET_FS = /* glsl */`
         // the shallows: a sandy bed through clear water, lost some 4 m down
         // (less where the river's silt comes out)
         depthW = depth; clear = mix(4.0, 0.9, plume); absorb = mix(vec3(0.38, 0.09, 0.06), vec3(0.12, 0.18, 0.32), plume);
-        bedCol = vec3(0.30, 0.25, 0.18) * lit;   // wet sand
+        // the bed: the beach's own sand carried on under the water, wet (the
+        // ground's colour from the globe's map ~2.5 km inland, up the seabed's
+        // slope), so that it does not change colour at the waterline
+        bedCol = vec3(0.30, 0.25, 0.18);
+        if (dot(vSeabed, vSeabed) > 1e-14) {
+          vec3 beach = look(albedoMap, lookOf(normalize(d - normalize(vSeabed) * (2500.0 / radiusM)))).rgb;
+          if (beach.r - beach.b > 0.02) bedCol = beach;
+        }
+        bedCol *= 0.6 * lit;
   #endif
         // whitecaps: where the wind is strong, on the highest crests of a wave
         // group, in patches drawn out downwind and drifting, broken up into
@@ -469,7 +531,7 @@ const PLANET_FS = /* glsl */`
         float reach = 2.5 + 2.0 * sin(shorePhase + 0.7);
         float wash = (1.0 - smoothstep(0.3 * reach, reach, fromEdge)) * (1.0 - smoothstep(0.3, 0.8, depth));
         float washLace = smoothstep(-0.15, 0.25, carried(wp / 1.5 + 9.0, cur * 4.0, 6.0, fpM / 1.5));
-        foam = max(foam, wash * mix(0.35, 0.85, washLace) * surfSeen * smoothstep(0.0, 0.6, amp));
+        foam = max(foam, wash * mix(0.05, 0.8, washLace) * surfSeen * smoothstep(0.0, 0.6, amp));
   #endif
       } else {
         // a river: muddy water, its surface carried down it at its own pace
@@ -857,7 +919,7 @@ export class PlanetView {
       habA: { value: texFromBitmap(ha.bmp, THREE.NoColorSpace) }, habB: { value: texFromBitmap(hb.bmp, THREE.NoColorSpace) },
       cloudMap: { value: seamlessClouds(cloud) }, climateMap: { value: climateTex },
       sunDir: { value: new THREE.Vector3() }, camPos: { value: new THREE.Vector3() },
-      radiusM: { value: meta.radius }, texW: { value: w }, texH: { value: h }, exag: { value: 3 }, relief: { value: 5 },
+      radiusM: { value: meta.radius }, texW: { value: w }, texH: { value: h }, exag: { value: 3 }, relief: { value: 5 }, lodK: { value: new THREE.Vector4(0, 3, 1, 1e9) },
       cloudShift: { value: 0 }, cloudTime: { value: 0 }, cover: { value: 1 }, cloudShadow: { value: 1 }, cloudAlt: { value: 0 }, habOn: { value: 0 },
       habMaskA: { value: new THREE.Vector3(1, 1, 1) }, habMaskB: { value: new THREE.Vector2(1, 1) },
       tint0: { value: tint('copperCoil') }, tint1: { value: tint('windHarp') }, tint2: { value: tint('tidalVane') }, tint3: { value: tint('frostWeave') }, tint4: { value: tint('saltWindow') },

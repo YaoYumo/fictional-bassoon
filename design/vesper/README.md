@@ -196,7 +196,11 @@ loading screen says why.
     - Glints: the sun's glint off the ripples, as on the sea.
     The sea shallows use the same bed, refraction and caustics, over sand, with the shore's
     cobbles and boulders carrying on under the first couple of metres of water. The wash runs
-    up and back a few metres at the water's edge, broken into a lace.
+    up and back a few metres at the water's edge, broken into a lace. The sand it reaches is
+    darker and wet, glossy with a thin film that reflects the sky and the sun while the wash
+    runs up and drains; its reach varies along the shore, so the edge of the water is ragged,
+    not a smooth line. Under the water the bed is the beach's own sand, wet (the globe's colour
+    a little way up the seabed's slope), so it does not change colour at the waterline.
     - The mouth: off it the river's water runs on into the sea as its plume, as muddy as the
       river (the same colour and the same murk) where it leaves and thinning as the jet slows
       and spreads, its edge soft and a little ragged, so the river fades into the sea.
@@ -245,9 +249,9 @@ loading screen says why.
       Thicker on river banks;
     - the sea's shore (the last ~4 m above it): cobbles ~0.9 m and boulders ~2.6 m apart strewn
       along it in clusters;
-    - rubble (碎石) on steep slopes: angular blocks ~2.2 m, each face tilted its own way;
-    - salt (盐晶) on the bright, warm flats: polygons ~3.5 m with raised ridges, and crystals that
-      glint one by one (ice glitters less);
+    - rubble (碎石) on steep slopes: blocks ~2.2 m and ~0.7 m apart, drawn as the gravel's
+      stones (the old polygon cells, and the salt crust's polygons and glittering crystals, drew
+      a net of cells over the mountains and are gone);
     - sand (风沙) in hollows: ripples ~0.6 m and low megaripples ~4.5 m across the zonal wind,
       gentle upwind and steep downwind. They are not rows: the crests wind and fork, die out
       here and there and leave bare patches. Where the wind is strong, gusts ~60 m across sweep
@@ -277,6 +281,19 @@ loading screen says why.
   cloud thins out over the last ~1.3 km (×exag) above it and where a ray meets the fine ground,
   so it wraps a slope instead of ending in a hard line. Far clouds take the same haze as the far
   ground, toward the pale horizon sky. The stars are added (never darken) and are off in the air.
+- **Tile seams and crests** (terrain-field.js, planet-view.js `TILE_VS`):
+  - Each quad of a tile is cut along whichever diagonal follows the surface (the one whose
+    middle lies nearer a Catmull-Rom estimate of the surface's middle there). Always cut the same
+    way, a crest or gully running across the cut came out a sawtooth along every ridge.
+  - Geomorphing: each vertex carries its parent tile's surface there (`thp`, on the parent's own
+    triangles) and slides toward it as the tile nears the size at which the parent would be drawn
+    instead. So a tile meets its coarser neighbour without a step, the skirts (the short walls
+    hung from each edge to hide cracks) stay out of sight, and the ground does not pop when the
+    level changes. Under the sea the depth morphs too.
+  - The ground's fine detail fades on steep faces and on the skirts, so it is never drawn
+    stretched down a cliff.
+  - Shore waves are kept off hollows and shoals whose depth contours curve tightly (a share
+    computed per vertex on the tile), so their crests do not ring them.
 - **Near-ground tiles:** the walk down the tile tree marks every tile it passes as in use, the
   parents of drawn tiles included. Only tiles unused for a frame are evicted, over a soft cap of
   1,200. Before this, a full cache dropped parents and rebuilt them every frame, so the ground kept

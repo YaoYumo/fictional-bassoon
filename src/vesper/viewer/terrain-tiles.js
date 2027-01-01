@@ -4,7 +4,7 @@
 // are as fine as the screen; the tiles take over wherever they are not, and
 // the globe is drawn only where no tile is (a stencil bit).
 import * as THREE from 'three';
-import { faceDir, tileIndex, unpackSnapshot, terrainField, prepareRivers } from './terrain-field.js';
+import { faceDir, tileIndex, unpackSnapshot, terrainField, prepareRivers, TILE_DETAIL } from './terrain-field.js';
 
 const N = 64, MIN_LEVEL = 3, MAX_LEVEL = 16, KEEP = 1200, FAR = 4000;
 const tmp = new THREE.Vector3(), sphere = new THREE.Sphere(), frustum = new THREE.Frustum(), m4 = new THREE.Matrix4();
@@ -50,7 +50,7 @@ export class TerrainTiles {
   // the ground's height (metres) under a direction in the planet's frame, `spacing` metres fine
   heightAt(dir, spacing = 2) {
     if (!this.field) return 0;
-    return this.field.height(dir, Math.min(this.field.fullMaxFreq, 2.86 * this.field.R / Math.max(spacing, 0.5)));
+    return this.field.height(dir, Math.min(this.field.fullMaxFreq, TILE_DETAIL * this.field.R / Math.max(spacing, 0.5)));
   }
 
   node(face, level, ix, iy) {
@@ -74,6 +74,7 @@ export class TerrainTiles {
     g.setAttribute('position', new THREE.BufferAttribute(t.rel, 3));
     g.setAttribute('tdir', new THREE.BufferAttribute(t.dir, 3));
     g.setAttribute('th', new THREE.BufferAttribute(t.h, 1));
+    g.setAttribute('thp', new THREE.BufferAttribute(t.hp, 1));
     g.setAttribute('tgrad', new THREE.BufferAttribute(t.grad, 3));
     g.setAttribute('thc', new THREE.BufferAttribute(t.hc, 1));
     g.setAttribute('tgradc', new THREE.BufferAttribute(t.gradc, 3));
@@ -81,7 +82,7 @@ export class TerrainTiles {
     g.setAttribute('tskirt', new THREE.BufferAttribute(t.skirt, 1));
     g.setAttribute('triv', new THREE.BufferAttribute(t.riv, 4));
     g.setAttribute('tflow', new THREE.BufferAttribute(t.flow, 3));
-    g.setIndex(this.index);
+    g.setIndex(t.index ? new THREE.BufferAttribute(t.index, 1) : this.index);
     const mesh = new THREE.Mesh(g, this.material);
     mesh.position.fromArray(t.centre); mesh.frustumCulled = false; mesh.visible = false; mesh.renderOrder = -1;
     this.group.add(mesh);
@@ -111,6 +112,8 @@ export class TerrainTiles {
     const focal = viewHeight / (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2)), now = performance.now();
     const want = [], far = Math.max(FAR / R, 2 * (dc - 1)), fullTo = Math.max(this.range / R, 3 * (dc - 1));
     const spacing = (level) => Math.PI / 2 / (1 << level) / N;
+    // for the morph in the tiles' vertex shader (planet-view.js): the same rule per vertex
+    if (this.material?.uniforms?.lodK) this.material.uniforms.lodK.value.set(focal, this.pixels, far, fullTo === Infinity ? 1e9 : fullTo);
     const child = (n, k) => this.node(n.face, n.level + 1, 2 * n.ix + (k & 1), 2 * n.iy + (k >> 1));
     // whether a node can be seen (over the horizon, in the frustum) and how far off it is
     const look = (n, range) => {

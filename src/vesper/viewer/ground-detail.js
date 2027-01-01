@@ -10,14 +10,13 @@
 //     and bare patches, each with its shadow and a dark seam where it meets
 //     the ground; thicker along the river banks, and boulders and cobbles
 //     strewn along the sea's shore;
-//   rubble (碎石) — on and below steep slopes, angular blocks (~2.2 m) that
-//     fill their cells, each face tilted its own way, dark cracks between;
-//   salt (盐晶) — on the bright, warm salt flats (白脊盐原, the east slopes):
-//     a crust of polygons (~3.5 m) with raised white ridges, and crystals
-//     that catch the sun one by one as the eye moves (ice glitters too, less);
+//   rubble (碎石) — on and below steep slopes, blocks (~2.2 m apart) and
+//     stones (~0.7 m) of every size lying close, darker and greyer;
+//   the salt flats and ice are left bare and smooth (no crust polygons and
+//     no glittering crystals: they drew a mesh of cells over the mountains);
 //   sand and the wind (风沙) — in the hollows, ripples across the wind
-//     (~0.6 m, and ~4 m megaripples), the gentle side upwind and the steep
-//     side down; and where the zonal wind is strong, the gusts: ragged sheets
+//     (~0.6 m, and ~4.5 m megaripples, winding, forking and dying out), the
+//     gentle side upwind and the steep side down; and where the zonal wind is strong, the gusts: ragged sheets
 //     of drifting sand (or salt dust) swept along with them, coming and going.
 // Coordinates: metres in the tangent plane of an origin near the camera
 // (detE east, detN north there), which moves only when the camera is too
@@ -91,12 +90,12 @@ export const GROUND_GLSL = /* glsl */`
     return k;
   }
 
-  // albedo and n changed in place; returns the glitter (a share of the sun)
+  // albedo and n changed in place; returns the glitter (a share of the sun: none now)
   float groundDetail(vec2 P, vec3 d, float lat, float fpD, float hollow, float bank, float steep, float coast,
                      inout vec3 albedo, inout vec3 n, vec3 v, vec3 sun, float time) {
     float lum = dot(albedo, vec3(0.3, 0.5, 0.2)), warm = albedo.r - albedo.b;
     float ice = smoothstep(0.30, 0.45, lum) * smoothstep(0.0, 0.03, -warm);
-    float salt = smoothstep(0.20, 0.34, lum) * smoothstep(0.02, 0.07, warm);
+    float salt = smoothstep(0.20, 0.34, lum) * smoothstep(0.02, 0.07, warm);   // salt flats: bare, smooth crust
     float dry = (1.0 - ice) * (1.0 - salt);
     float rubble = dry * smoothstep(0.10, 0.28, steep);
     float sand = dry * (1.0 - rubble) * smoothstep(-0.1, 0.05, hollow) * (1.0 - bank);
@@ -137,42 +136,15 @@ export const GROUND_GLSL = /* glsl */`
         k *= mix(vec3(1.0), gStones(P, 2.6, 113.0, coast * (0.06 + 0.4 * clump * clump), fpD, sunL, g0), fs); gg += g0 * fs; }
       grad += gg * 0.9; tint *= k;
     }
-    // --- rubble: angular blocks filling their cells, cracks between
+    // --- rubble: on and below steep slopes, blocks and stones of every size
+    // lying close together (no tiling of polygons), darker and greyer
     if (rubble > 0.01) {
-      float fr = gFade(fpD, 2.2);
-      if (fr > 0.0) {
-        vec4 c = gVoronoi(P / 2.2 + 41.0, id);
-        float edge = c.y - c.x, aa = fpD / 2.2 + 0.02;
-        float crack = 1.0 - smoothstep(0.02, 0.06 + aa, edge);
-        vec2 tilt = (gHash22(id + 8.8) - 0.5) * 1.1;
-        grad += tilt * (1.0 - crack) * fr * rubble;
-        tone = mix(tone, mix(0.62 + 0.5 * gHash21(id + 6.6), 0.35, crack), fr * rubble);
-      }
-    }
-    // --- salt: crust polygons with raised ridges; glittering crystals
-    if (salt > 0.01) {
-      float fs = gFade(fpD, 3.5);
-      if (fs > 0.0) {
-        vec4 c = gVoronoi(P / 3.5 + 73.0, id);
-        float edge = c.y - c.x, aa = fpD / 3.5 + 0.01;
-        float ridge = 1.0 - smoothstep(0.0, 0.10 + aa, edge);
-        float rise = (1.0 - smoothstep(0.04, 0.22, edge)) * smoothstep(0.0, 0.04, edge);
-        grad -= normalize(c.zw + 1e-5) * rise * 0.6 * fs * salt;
-        float crust = mix(1.0, 0.86 + 0.22 * gNoise(P / 0.35 + 5.0), gFade(fpD, 0.35));
-        tone = mix(tone, mix(0.9 * crust, 1.22, ridge), fs * salt);
-      }
-    }
-    // --- crystals that catch the sun: each cell of a pixel or so a facet
-    // tilted its own way; one in a few faces the eye and lights up
-    float glitter = salt + 0.5 * ice;
-    if (glitter > 0.01 && fpD < 0.6) {
-      float sc = 0.03 * exp2(ceil(log2(max(fpD * 1.5, 0.03) / 0.03)));
-      vec2 cell = floor(P / sc);
-      vec2 tt = (gHash22(cell + 0.37) - 0.5) * 0.5;
-      vec3 t1 = normalize(cross(vec3(0.0, 1.0, 0.0), d) + vec3(1e-6)), t2 = cross(d, t1);
-      vec3 nf = normalize(n + t1 * tt.x + t2 * tt.y);
-      float a = max(dot(reflect(-sun, nf), v), 0.0);
-      spark = pow(a, 600.0) * step(0.6, gHash21(cell + 2.9)) * glitter * (1.0 - smoothstep(0.15, 0.6, fpD)) * 60.0;
+      vec2 gg = vec2(0.0); vec3 k = vec3(1.0);
+      if (gFade(fpD, 2.2) > 0.0) { vec2 g0 = vec2(0.0); float fs = gFade(fpD, 2.2);
+        k *= mix(vec3(1.0), gStones(P, 2.2, 131.0, 0.3 + 0.45 * clump, fpD, sunL, g0), fs); gg += g0 * fs; }
+      if (gFade(fpD, 0.7) > 0.0) { vec2 g0 = vec2(0.0); float fs = gFade(fpD, 0.7);
+        k *= mix(vec3(1.0), gStones(P, 0.7, 151.0, 0.35 + 0.4 * clump, fpD, sunL, g0), fs); gg += g0 * fs; }
+      grad += gg * 0.8 * rubble; tint *= mix(vec3(1.0), k * 0.9, rubble);
     }
     // --- sand: ripples across the wind, gentle upwind and steep down. Not
     // rows: the crests wind and fork (the phase pushed about at two scales),

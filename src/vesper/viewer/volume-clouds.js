@@ -214,7 +214,7 @@ export class VolumeClouds {
     vol.wrapS = vol.wrapT = vol.wrapR = THREE.RepeatWrapping; vol.minFilter = vol.magFilter = THREE.LinearFilter;
     vol.generateMipmaps = false; vol.needsUpdate = true;
 
-    this.depthMat = new THREE.ShaderMaterial({ uniforms: { heightMap: U.heightMap, exag: U.exag, radiusM: U.radiusM, camPos: U.camPos }, vertexShader: planet.planet.material.vertexShader, fragmentShader: DEPTH_FS });
+    this.depthMat = new THREE.ShaderMaterial({ uniforms: { heightMap: U.heightMap, exag: U.exag, radiusM: U.radiusM, camPos: U.camPos, lodK: U.lodK }, vertexShader: planet.planet.material.vertexShader, fragmentShader: DEPTH_FS });
     this.depthMesh = new THREE.Mesh(planet.planet.geometry, this.depthMat);
     this.depthMesh.matrixAutoUpdate = false;
     // the near ground's tiles, drawn first, keep the globe out where they are (stencil), as on screen
