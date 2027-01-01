@@ -21,6 +21,7 @@ async function loadSet(dir) {
         leaf: [pick(leaf, 'leaf_LOD0'), pick(leaf, 'leaf_LOD1')],
         leafLength: leaf.scene.userData?.length ?? leaf.parser.json.scenes[0].extras?.length ?? 1.286,
         leafAxes: leaf.parser.json.scenes[0].extras?.axes,
+        leafProxy: leaf.parser.json.scenes[0].extras?.proxy,
       };
       if (!set.trunk[0] || !set.leaf[0]) throw new Error(`${dir}: trunk_LOD0 / leaf_LOD0 missing`);
       // the generated trunk: its measurements and the unwrapped bark (optional)
@@ -263,7 +264,7 @@ export async function buildAssetPlant(species, opts) {
     trunk.castShadow = trunk.receiveShadow = true; trunk.name = 'Trunk'; trunk.userData.keep = true;
     group.add(trunk); meshes.push(trunk); tri += triOf(trunkSrc.geometry);
   }
-  const { leaves, leaflets = [], rachis = [], config } = species.asset.place(attach, opts, set.leafLength, set.leafAxes);
+  const { leaves, leaflets = [], rachis = [], config } = species.asset.place(attach, opts, set.leafLength, set.leafAxes, set.leafProxy);
 
   const leafSrc = set.leaf[lod] || set.leaf[0];
   const wet = Math.min(1, Math.max(0, (config.humidity ?? 70) / 100));

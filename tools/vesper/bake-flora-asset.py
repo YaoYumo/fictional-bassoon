@@ -359,9 +359,14 @@ def bake_leaf(src, out, width_axis='z', TW=256, TH=2048, SS=2, rows=(20, 8), col
     across = surf(np.array([1.0]), np.array([0.5]))[0] - surf(np.array([0.0]), np.array([0.5]))[0]
     across = norm(across - along * (across @ along)); nrm_up = np.cross(across, along)
     if nrm_up[1] < 0: across, nrm_up = -across, -nrm_up
+    # a coarse copy of the surface (3 across x 7 along, from the base), for placing dew on it and for
+    # keeping leaves from passing through each other
+    PU, PV = np.meshgrid([0.1, 0.5, 0.9], np.linspace(0, 1, 7))
+    proxy = (surf(PU, PV) - base).reshape(-1, 3)
     g.write(out, extras={'kind': 'vesper-leaf', 'length': float(L), 'source_tris': int(len(I)), 'lod0_tris': int(tris),
                          'width': [round(float(x), 5) for x in width],
                          'axes': {'along': along.round(5).tolist(), 'across': across.round(5).tolist(), 'normal': nrm_up.round(5).tolist()},
+                         'proxy': {'cols': 3, 'rows': 7, 'p': proxy.round(4).ravel().tolist()},
                          'base': 'origin (the stalk end of the blade)', 'v': 'base -> tip'})
     print(f'leaf: {len(I)} tris -> LOD0 {rows[0] * cols[0] * 2}, LOD1 {rows[1] * cols[1] * 2}; length {L:.3f}; texture {TW}x{TH}; {out.stat().st_size / 1e6:.2f} MB')
 
@@ -895,11 +900,14 @@ def bake_fan(src, out, TW=1024, TH=512, SS=2, grid=((36, 14), (14, 6)), HC=(33, 
     pick = f['cov'][..., None]
     bc = np.where(pick, f['bc'], b['bc']); rmap = np.where(pick, f['rm'], b['rm']); nmap = np.where(pick, f['n'], b['n'])
     cov = ndimage.binary_closing(f['cov'] | b['cov'], iterations=2)
-    cov[:int(0.03 * BH)] = True                                             # the pinched corner at the origin
+    cov[:int(0.1 * BH)] = True                                              # the neck at the origin: solid, it meets the stipe
     bc, rmap, nmap = fill_empty(bc, cov), fill_empty(rmap, cov), fill_empty(nmap, cov)
-    # round the origin the rays pinch and the stipe's dark cut shows: carry the first sound row down
-    j1 = int(0.06 * BH)
-    for arr in (bc, rmap, nmap): arr[:j1] = arr[j1]
+    # round the origin the rays pinch and the stipe's dark cut shows: carry the first sound row down,
+    # and the relief fades out (the normals there are the pinch, not the blade)
+    j1 = int(0.1 * BH)
+    for arr in (bc, rmap): arr[:j1] = arr[j1]
+    fade = np.clip((np.arange(BH) / BH - 0.06) / 0.1, 0, 1)[:, None, None]
+    nmap = norm(nmap * fade + np.array([0, 0, 1.0]) * (1 - fade))
     def down(arr): return arr.reshape(TH, SS, TW, SS, -1).mean((1, 3))
     alpha = down(cov.astype(np.float32)[..., None])[..., 0]
     bc, rmap, nmap = down(bc), down(rmap), norm(down(nmap))

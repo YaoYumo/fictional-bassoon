@@ -5,7 +5,7 @@
 // `open` (0 exposed .. 1 submerged) blends the two forms, so a sluice wall of
 // them reads the tide: "展开的扇叶从下往上逐层增多，说明潮水正在上涨".
 // Geometry authored in cm, Y up; see kit.js for the conventions.
-import { C, S, PI, TAU, Y, abs, add, at, bead, clip, cross, finish, fork, lerp3, max, min, mix, mul, pow, rng, sheet, smooth, sphere, sub, twig, unit, vert, quad, mesh } from './kit.js';
+import { C, S, PI, TAU, Y, abs, add, at, bead, clip, cross, finish, fork, lerp3, max, min, mix, mul, pow, rng, sheet, smooth, sphere, sub, twig, unit, vert, quad, mesh, Crowd, gridTris } from './kit.js';
 
 export const mats = [['Fan • lamina', 0.06, 0.30], ['Holdfast', 0, 0.55], ['Fibrous roots', 0, 0.68], ['Water film', 0.22, 0.125]];
 
@@ -29,32 +29,47 @@ export function make(opts = {}) {
   }
 
   let openTop = 0, nowTop = 0;
+  const crowd = new Crowd(4), crowdOpen = new Crowd(4);
   const count = config.fans || (r() < 0.62 ? 1 : r() < 0.7 ? 2 : 3);
   for (let f = 0; f < count; f++) {
     const g = fork(seed, 50 + f), dd = fork(seed, 90 + f);
     const main = f === 0, scale = main ? 1 : g(0.45, 0.7);
-    const yaw = main ? g(-0.3, 0.3) : g(0, TAU), X = [C(yaw), 0, S(yaw)], Z = [-S(yaw), 0, C(yaw)];
-    const base = main ? [0, 0.6, 0] : add(mul(X, g(-1.5, 1.5)), [0, 0.5, g(-1, 1)]);
-    // the stipe
-    const R0 = 14.5 * scale * g(0.9, 1.1), stipe = R0 * 0.12, O = add(base, [0, stipe, 0]);
-    twig(hold, [base, add(base, [0, stipe * 0.5, 0.15]), O], 0.55 * scale, lod ? 4 : 7, HOLD, (t) => (F ? 0.62 - 0.36 * t : 0.75 - 0.3 * t) * scale, (t) => lerp3(HOLD, F ? DEEP : CREST, 0.5 * t));
-    // the fan
-    const ribs = Math.round(g(16, 24)), A = mix(0.22, g(2.0, 2.5), open), skew = g(0.08, 0.28), asym = g(0.2, 0.45);
-    const curl = g(0.10, 0.22) * open, ruffle = g(0.025, 0.05), pleat = mix(0.11, g(0.05, 0.075), open);
-    const L = mesh('Fan_' + (f + 1), 0); L.tex = 2;
     if (F) {
-      const mirror = f > 0 && g() < 0.5, fanP = modelFan(F, O, X, Z, R0, open, mirror), openP = modelFan(F, O, X, Z, R0, 1, mirror);
+      // the modelled fan on a generated stipe. A fan after the first must not cut through one already
+      // there: turned and moved round the holdfast, a few times; else left out.
+      const R0 = 14.5 * scale * g(0.9, 1.1), stipe = R0 * 0.12, rb = 0.3 * scale, mirror = f > 0 && g() < 0.5;
+      const yaw0 = main ? g(-0.3, 0.3) : g(0, TAU), off0 = g(-1.5, 1.5), dz0 = g(-1, 1);
+      let done = null;
+      for (let t = 0; t < (main ? 1 : 10) && !done; t++) {
+        const yaw = yaw0 + t * 0.63, X = [C(yaw), 0, S(yaw)], Z = [-S(yaw), 0, C(yaw)];
+        const base = main ? [0, 0.6, 0] : add(mul(X, off0 * (1 + 0.15 * t)), [0, 0.5, dz0 * (1 + 0.15 * t)]);
+        // tested open and as it is now, so the count does not change with the tide
+        const O = add(base, [0, stipe, 0]), fanP = modelFan(F, O, X, Z, R0, open, mirror, rb), fanO = modelFan(F, O, X, Z, R0, 1, mirror, rb);
+        const proxy = (fp) => { const pts = []; for (let j = 0; j <= 6; j++) for (let i = 0; i <= 10; i++) pts.push(fp(i / 10, 0.1 + 0.9 * j / 6)); return gridTris(pts, 11, 7); };
+        const tris = proxy(fanP), trisO = proxy(fanO);
+        if (crowd.fits(tris) && crowdOpen.fits(trisO)) { crowd.add(tris); crowdOpen.add(trisO); done = { X, Z, base, O, fanP }; }
+      }
+      if (!done) continue;
+      const { X, Z, base, O, fanP } = done, openP = modelFan(F, O, X, Z, R0, 1, mirror, rb);
       // the plant's height is the open fan's: closed, it stands lower
       for (let i = 0; i <= 16; i++) for (let j = 1; j <= 4; j++) { const y = openP(i / 16, j / 4)[1], y2 = fanP(i / 16, j / 4)[1]; openTop = max(openTop, y); nowTop = max(nowTop, y2); }
+      // the stipe: in the fan's own material (the texture where its ribs meet), red-brown from the
+      // holdfast, running without a break into the fan's foot
+      const st = mesh('Stipe_' + (f + 1), 0); st.part = 'fan'; st.tex = 2;
+      const s0 = st.p.length / 3, sides = lod ? 5 : 9;
+      twig(st, [base, add(base, [0, stipe * 0.5, 0.1 * scale]), O], 0, sides, HOLD, (t) => (0.62 - 0.32 * t) * scale, (t) => lerp3([1.7, 0.75, 0.5], [1, 1, 1], smooth(0.2, 1, t)));
+      for (let k = s0; k < st.p.length / 3; k++) st.uv[2 * k + 1] = 0.01 + 0.05 * (Math.floor((k - s0) / (sides + 1)) / 2);
+      fans.push(st);
       // one textured sheet, u across and v out along the ribs (the double-sided card material); the
       // columns fine enough for every fold
-      L.part = 'fan';
+      const L = mesh('Fan_' + (f + 1), 0); L.tex = 2; L.part = 'fan';
       const cols = lod ? 30 : 96, rows = lod ? 6 : 18, e = 1e-3, r0 = L.p.length / 3;
       for (let j = 0; j <= rows; j++) for (let i = 0; i <= cols; i++) {
         const u = i / cols, v = pow(j / rows, 0.85), p = fanP(u, v);
-        const du = sub(fanP(min(1, u + e), v), fanP(max(0, u - e), v)), dv = sub(fanP(u, min(1, v + e)), fanP(u, max(e, v - e)));
+        const du = sub(fanP(min(1, u + e), v), fanP(max(0, u - e), v)), dv = sub(fanP(u, min(1, v + e)), fanP(u, max(0, v - e)));
+        let nrm = cross(du, dv); if (Math.hypot(...nrm) < 1e-12) nrm = Z;
         const sh = 0.86 + 0.14 * g();
-        vert(L, p, unit(cross(du, dv)), u, v, [sh, sh, sh]);
+        vert(L, p, unit(nrm), u, v, [sh, sh, sh]);
         if (i < cols && j < rows) { const k = r0 + j * (cols + 1) + i; quad(L, k, k + 1, k + cols + 2, k + cols + 1); }
       }
       fans.push(L);
@@ -68,6 +83,15 @@ export function make(opts = {}) {
       }
       continue;
     }
+    const yaw = main ? g(-0.3, 0.3) : g(0, TAU), X = [C(yaw), 0, S(yaw)], Z = [-S(yaw), 0, C(yaw)];
+    const base = main ? [0, 0.6, 0] : add(mul(X, g(-1.5, 1.5)), [0, 0.5, g(-1, 1)]);
+    // the stipe
+    const R0 = 14.5 * scale * g(0.9, 1.1), stipe = R0 * 0.12, O = add(base, [0, stipe, 0]);
+    twig(hold, [base, add(base, [0, stipe * 0.5, 0.15]), O], 0.55 * scale, lod ? 4 : 7, HOLD, (t) => (0.75 - 0.3 * t) * scale, (t) => lerp3(HOLD, CREST, 0.5 * t));
+    // the fan
+    const ribs = Math.round(g(16, 24)), A = mix(0.22, g(2.0, 2.5), open), skew = g(0.08, 0.28), asym = g(0.2, 0.45);
+    const curl = g(0.10, 0.22) * open, ruffle = g(0.025, 0.05), pleat = mix(0.11, g(0.05, 0.075), open);
+    const L = mesh('Fan_' + (f + 1), 0); L.tex = 2;
     const cols = lod ? Math.max(12, ribs) : ribs * 4, rows = lod ? 6 : 18;
     const fan = (u, v) => {
       // open: a pleated half-disc, its upper edge higher on one side and curling over
@@ -113,11 +137,11 @@ export function make(opts = {}) {
 // the blade gathered round the stipe's axis like a shut umbrella, the ribs evened out so it comes to a
 // point, pleated along the modelled ribs deeply enough to take up the blade's width. In between the two
 // blend, the pleats deepening as the blade gathers. cm, like the rest of the generator.
-function modelFan(F, O, X, Z, R0, open, mirror) {
+function modelFan(F, O, X, Z, R0, open, mirror, rb = 0) {
   const k = R0 / Math.max(...F.rib_len), span = F.amax - F.amin, lean = (F.amin + F.amax) / 2;
   const meanRib = F.rib_len.reduce((a, b) => a + b, 0) / F.rib_len.length, Rc = 0.78 * meanRib * k;
-  const o = smooth(0, 1, open), Xs = mirror ? mul(X, -1) : X;
-  const ribLen = (u) => { const x = clip(u) * (F.rib_len.length - 1), i = Math.min(F.rib_len.length - 2, Math.floor(x)); return mix(F.rib_len[i], F.rib_len[i + 1], x - i) * k; };
+  const o0 = smooth(0, 1, open), Xs = mirror ? mul(X, -1) : X;
+  const o = o0, ribLen = (u) => { const x = clip(u) * (F.rib_len.length - 1), i = Math.min(F.rib_len.length - 2, Math.floor(x)); return mix(F.rib_len[i], F.rib_len[i + 1], x - i) * k; };
   const hAt = (u, v) => {
     const { cols, rows, v: hv } = F.h, x = clip(u) * (cols - 1), y = clip(v) * (rows - 1), i = Math.min(cols - 2, Math.floor(x)), j = Math.min(rows - 2, Math.floor(y)), fx = x - i, fy = y - j;
     const at2 = (a, b) => hv[b * cols + a];
@@ -137,15 +161,18 @@ function modelFan(F, O, X, Z, R0, open, mirror) {
     return { tri: 4 * abs(t - 0.5) - 1, gap: hi - lo };          // +1 on the ribs (the crests), -1 between
   };
   return (u, v) => {
-    const a = F.amin + clip(u) * span, rr = v * mix(Rc, ribLen(u), o);
+    // from a ring the stipe's size (not a point), so the fan's foot closes round the stipe's top;
+    // right at the foot it is always that closed sleeve, opening out just above (else an open fan leaves a hole)
+    const o = o0 * smooth(0, 0.14, v);
+    const a = F.amin + clip(u) * span, rr = rb + v * (mix(Rc, ribLen(u), o) - rb);
     // open: in the fan's plane
     const ao = a, po = add(add(mul(Xs, S(ao) * rr), mul(Y, C(ao) * rr)), mul(Z, hAt(u, v)));
     // closed: round the axis; the spindle's girth swells and comes to a point
-    const psi = (u - 0.5) * TAU * 0.94, girth = Rc * 0.15 * pow(S(PI * pow(clip(v), 0.8)), 0.9);
+    const psi = (u - 0.5) * TAU * 0.94, girth = rb * pow(1 - clip(v), 3) + Rc * 0.15 * pow(S(PI * pow(clip(v), 0.8)), 0.9);
     const radial = add(mul(Xs, S(psi)), mul(Z, C(psi)));
     const pc = add(mul(Y, Rc * 1.05 * v), mul(radial, girth));
     // the pleats: each gap between ribs folds in two; how far it folds is what the blade's width must lose
-    const { tri, gap } = pleat(u, v), seg = rr * gap * span / 2;
+    const { tri, gap } = pleat(u, v), seg = rr * gap * span / 2 * smooth(0, 0.2, v);
     const want = mix(TAU * 0.94 * girth / max(1e-6, rr * span), 1, o);      // the width left, as a share of the blade's
     const fold = clip(want, 0, 0.985), depth = tri * seg * Math.sqrt(1 - fold * fold) * 0.5;
     const nrm = unit(add(mul(radial, 1 - o), mul(Z, o + 1e-3)));

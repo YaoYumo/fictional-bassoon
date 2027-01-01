@@ -156,7 +156,7 @@ export class FloraView {
     const sx = b[3] - b[0], sy = b[4] - b[1], sz = b[5] - b[2], size = Math.max(sx, sy, sz, 0.01);
     const centre = new THREE.Vector3((b[0] + b[3]) / 2, Math.max(0, (b[1] + b[4]) / 2), (b[2] + b[5]) / 2);
     this.size = size; this.centre = centre;
-    this.ground.scale.setScalar(size * 6); this.ground.position.set(centre.x, Math.min(0, b[1] * 0.15), centre.z);
+    this.ground.scale.setScalar(size * 6); this.ground.position.set(centre.x, species.ground ?? Math.min(0, b[1] * 0.15), centre.z);
     this.groundMat.color.set(GROUND[species.id] || '#444');
     this.scene.fog.near = size * 2.6; this.scene.fog.far = size * 6.5;
     this.camera.near = size * 0.005; this.camera.far = size * 60; this.camera.updateProjectionMatrix();

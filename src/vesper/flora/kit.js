@@ -119,3 +119,59 @@ export function bezier(a, b, c, d, t) {
   const k = 1 - t;
   return add(add(mul(a, k * k * k), mul(b, 3 * k * k * t)), add(mul(c, 3 * k * t * t), mul(d, t * t * t)));
 }
+
+// ---- keeping parts from passing through each other
+// A part is a handful of triangles (a coarse proxy of a leaf, a fan, a pod). `fits` says whether a
+// new one would cut through any part already added (an edge of one crossing a face of the other);
+// parts that only touch or lie side by side pass. A spatial hash keeps it local.
+function segTri(p, q, a, b, c) {
+  const e1 = [b[0] - a[0], b[1] - a[1], b[2] - a[2]], e2 = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+  const d = [q[0] - p[0], q[1] - p[1], q[2] - p[2]];
+  const h = [d[1] * e2[2] - d[2] * e2[1], d[2] * e2[0] - d[0] * e2[2], d[0] * e2[1] - d[1] * e2[0]];
+  const det = e1[0] * h[0] + e1[1] * h[1] + e1[2] * h[2];
+  if (abs(det) < 1e-12) return false;
+  const f = 1 / det, s = [p[0] - a[0], p[1] - a[1], p[2] - a[2]];
+  const u = f * (s[0] * h[0] + s[1] * h[1] + s[2] * h[2]); if (u < 0 || u > 1) return false;
+  const qq = [s[1] * e1[2] - s[2] * e1[1], s[2] * e1[0] - s[0] * e1[2], s[0] * e1[1] - s[1] * e1[0]];
+  const v = f * (d[0] * qq[0] + d[1] * qq[1] + d[2] * qq[2]); if (v < 0 || u + v > 1) return false;
+  const t = f * (e2[0] * qq[0] + e2[1] * qq[1] + e2[2] * qq[2]);
+  return t > 1e-4 && t < 1 - 1e-4;
+}
+function triBox(t) { const b = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity]; for (const p of t) for (let k = 0; k < 3; k++) { b[k] = min(b[k], p[k]); b[k + 3] = max(b[k + 3], p[k]); } return b; }
+const boxHit = (a, b) => a[0] <= b[3] && b[0] <= a[3] && a[1] <= b[4] && b[1] <= a[4] && a[2] <= b[5] && b[2] <= a[5];
+function triTri(A, B) {
+  for (let i = 0; i < 3; i++) { if (segTri(A[i], A[(i + 1) % 3], B[0], B[1], B[2])) return true; if (segTri(B[i], B[(i + 1) % 3], A[0], A[1], A[2])) return true; }
+  return false;
+}
+export class Crowd {
+  constructor(cell) { this.cell = cell; this.map = new Map(); this.parts = []; }
+  keys(box) {
+    const c = this.cell, out = [];
+    for (let x = floor(box[0] / c); x <= floor(box[3] / c); x++) for (let y = floor(box[1] / c); y <= floor(box[4] / c); y++) for (let z = floor(box[2] / c); z <= floor(box[5] / c); z++) out.push(x + ',' + y + ',' + z);
+    return out;
+  }
+  prep(tris) { const tb = tris.map(triBox), box = tb.reduce((a, b) => [min(a[0], b[0]), min(a[1], b[1]), min(a[2], b[2]), max(a[3], b[3]), max(a[4], b[4]), max(a[5], b[5])]); return { tris, tb, box }; }
+  fits(tris, ignore = -1) {
+    const P = this.prep(tris), seen = new Set();
+    for (const k of this.keys(P.box)) for (const id of this.map.get(k) || []) {
+      if (seen.has(id) || id === ignore) continue; seen.add(id);
+      const Q = this.parts[id]; if (!boxHit(P.box, Q.box)) continue;
+      for (let i = 0; i < P.tris.length; i++) for (let j = 0; j < Q.tris.length; j++) if (boxHit(P.tb[i], Q.tb[j]) && triTri(P.tris[i], Q.tris[j])) return false;
+    }
+    return true;
+  }
+  add(tris) {
+    const P = this.prep(tris), id = this.parts.length; this.parts.push(P);
+    for (const k of this.keys(P.box)) { if (!this.map.has(k)) this.map.set(k, []); this.map.get(k).push(id); }
+    return id;
+  }
+}
+// the triangles of a (cols x rows) grid of points, row by row
+export function gridTris(P, cols, rows) {
+  const out = [];
+  for (let j = 0; j < rows - 1; j++) for (let i = 0; i < cols - 1; i++) {
+    const a = P[j * cols + i], b = P[j * cols + i + 1], c = P[(j + 1) * cols + i], d = P[(j + 1) * cols + i + 1];
+    out.push([a, b, d], [a, d, c]);
+  }
+  return out;
+}

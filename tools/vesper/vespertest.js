@@ -8,6 +8,7 @@ import { VESPER, VESPER_ID } from '../../src/vesper/world.js';
 import { SPECIES, windAt } from '../../src/vesper/habitat.js';
 import { FLORA, makePlant } from '../../src/vesper/flora/index.js';
 import { toGLB } from '../../src/vesper/flora/glb.js';
+import { Crowd, gridTris } from '../../src/vesper/flora/kit.js';
 import { vesperBody, vesperPlanet } from './fixture.js';
 import fs from 'node:fs';
 import { unpackSnapshot, terrainField, buildTile, tileIndex, prepareRivers, faceDir as faceDirOf } from '../../src/vesper/viewer/terrain-field.js';
@@ -317,29 +318,34 @@ if (fs.existsSync(attachFile)) {
     assert.notDeepEqual(turned.leaves[0].q, a.leaves[0].q, 'today\'s wind turns the leaves');
     assert.equal(placeLeaves(attach, { seed: 4410, fronds: 40, forms: 0 }).leaves.length, 40);
   });
-  ok('风梳木 leaf forms: single straps mixed with pinnate fronds (midrib + narrow leaflets), some weeping', () => {
+  ok('风梳木 leaf forms: one per tree (straps, pinnate, weeping), and no leaf through another', () => {
     const attach = JSON.parse(fs.readFileSync(attachFile, 'utf8'));
-    const plain = placeLeaves(attach, { seed: 4410, height: 4, forms: 0 }), a = placeLeaves(attach, { seed: 4410, height: 4 });
-    assert.deepEqual(placeLeaves(attach, { seed: 4410, height: 4 }), a, 'repeatable');
-    assert.equal(a.forms.length, plain.leaves.length, 'the same number of fronds');
-    const n = (f) => a.forms.filter((x) => x === f).length;
-    assert.ok(n('strap') > 0 && n('pinnate') > 0 && n('weep') > 0, JSON.stringify({ s: n('strap'), p: n('pinnate'), w: n('weep') }));
-    assert.equal(a.leaves.length, n('strap')); assert.equal(a.rachis.length, n('pinnate') + n('weep'));
-    assert.ok(a.leaflets.length >= 14 * a.rachis.length, `${a.leaflets.length} leaflets`);
-    for (const l of a.leaflets) {
-      assert.equal(l.m.length, 16); for (const v of l.m) assert.ok(Number.isFinite(v));
-      assert.ok(l.p[1] > 0.3 * 4, 'leaflets up in the crown');
-      // narrowed across the card: the across axis scaled less than the along axis
-      const col = (c) => Math.hypot(l.m[c * 4], l.m[c * 4 + 1], l.m[c * 4 + 2]);
-      assert.ok(Math.min(col(0), col(1), col(2)) < 0.7 * Math.max(col(0), col(1), col(2)));
+    const lb = fs.readFileSync(new URL('../../design/vesper/flora/windHarp/leaf.glb', import.meta.url)), ex = JSON.parse(lb.subarray(20, 20 + lb.readUInt32LE(12)).toString()).scenes[0].extras;
+    assert.ok(ex.axes && ex.proxy && ex.proxy.p.length === ex.proxy.cols * ex.proxy.rows * 3);
+    const place = (o) => placeLeaves(attach, { seed: 4410, height: 4, ...o }, ex.length, ex.axes, ex.proxy);
+    const seen = new Set();
+    for (const seed of [4410, 77, 902, 3141, 515, 2024]) { const t = placeLeaves(attach, { seed, height: 4 }); assert.equal(new Set(t.forms).size, 1, 'one form a tree'); seen.add(t.forms[0]); }
+    assert.equal(seen.size, 3, 'the preset seeds show all three');
+    assert.equal(placeLeaves(attach, { seed: 4410 }).forms[0], 'strap', 'the model\'s seed keeps the straps');
+    const proxyTris = (m) => { const P = ex.proxy, pts = []; for (let i = 0; i < P.cols * P.rows; i++) { const [x, y, z] = P.p.slice(i * 3, i * 3 + 3); pts.push([0, 1, 2].map((r) => m[r] * x + m[4 + r] * y + m[8 + r] * z + m[12 + r])); } return gridTris(pts, P.cols, P.rows); };
+    const M4 = (l) => { const [x, y, z, w] = l.q, sv = l.sv, m = [1 - 2 * (y * y + z * z), 2 * (x * y + z * w), 2 * (x * z - y * w), 0, 2 * (x * y - z * w), 1 - 2 * (x * x + z * z), 2 * (y * z + x * w), 0, 2 * (x * z + y * w), 2 * (y * z - x * w), 1 - 2 * (x * x + y * y), 0, ...l.p, 1]; for (let c = 0; c < 3; c++) for (let r = 0; r < 3; r++) m[c * 4 + r] *= sv[c]; return m; };
+    for (const form of [1, 2, 3]) {
+      const a = place({ form });
+      assert.deepEqual(place({ form }), a, 'repeatable');
+      assert.equal(new Set(a.forms).size, 1);
+      if (form === 1) assert.ok(a.leaves.length >= 35 && a.leaflets.length === 0, `${a.leaves.length} straps`);
+      else {
+        assert.ok(a.leaves.length === 0 && a.rachis.length >= 40 && a.leaflets.length >= 8 * a.rachis.length, `${a.rachis.length} fronds, ${a.leaflets.length} leaflets`);
+        for (const l of a.leaflets) { assert.equal(l.m.length, 16); for (const v of l.m) assert.ok(Number.isFinite(v)); }
+        for (const r of a.rachis) { assert.ok(r.pts.length > 8 && r.r0 > r.r1); for (const q of r.pts) assert.ok(q.every(Number.isFinite)); }
+      }
+      // checked again from scratch: no two cards cross
+      const crowd = new Crowd(0.25);
+      for (const l of [...a.leaves.map(M4), ...a.leaflets.map((l) => l.m)]) { const t = proxyTris(l); assert.ok(crowd.fits(t), 'a leaf through another'); crowd.add(t); }
     }
-    for (const r of a.rachis) { assert.ok(r.pts.length > 8 && r.r0 > r.r1); for (const p of r.pts) assert.ok(p.every(Number.isFinite)); }
-    // a weeping midrib ends lower than it starts
-    const fr = a.forms.filter((f) => f !== 'strap').map((f, i) => [f, a.rachis[i]]);
-    const drop = (r) => r.pts[0][1] - r.pts[r.pts.length - 1][1];
-    const mean = (f) => { const x = fr.filter(([g]) => g === f).map(([, r]) => drop(r)); return x.reduce((s, v) => s + v, 0) / x.length; };
-    assert.ok(mean('weep') > mean('pinnate'), 'the weeping ones hang further');
-    assert.equal(placeLeaves(attach, { seed: 4410, forms: 0 }).leaflets.length, 0);
+    // weeping midribs hang further than pinnate ones
+    const drop = (t) => t.rachis.reduce((s2, r) => s2 + r.pts[0][1] - r.pts[r.pts.length - 1][1], 0) / t.rachis.length;
+    assert.ok(drop(place({ form: 3 })) > drop(place({ form: 2 })));
   });
   const shapeFile = new URL('../../design/vesper/flora/windHarp/shape.json', import.meta.url);
   if (fs.existsSync(shapeFile)) {
@@ -412,7 +418,13 @@ if (fs.existsSync(ccLeaf) && fs.existsSync(swPod)) {
       const up = [it.m[4], it.m[5], it.m[6]], len = Math.hypot(...up) * pod.length;
       assert.ok(up[1] > 0 && len > 0.02 && len < 0.13, `pod axis ${up}, ${len.toFixed(3)} m long`);
       assert.ok(it.m[13] < 0.01, 'its foot at the ground');
+      // its own roots: fibres from its foot
+      const tap = p.M.find((m) => m.name === 'Taproot').p;
+      let near = 0; for (let i = 0; i < tap.length; i += 3) if (Math.hypot(tap[i] - it.m[12], tap[i + 1] - it.m[13], tap[i + 2] - it.m[14]) < 0.025) near++;
+      assert.ok(near > 20, `roots under each pod (${near} vertices)`);
     }
+    // no pod through another (their lathe outlines)
+    for (const seed of [1312, 7, 260, 4321, 88, 1999]) assert.equal(makePlant('saltWindow', { seed, parts: { pod } }).inst.length, makePlant('saltWindow', { seed, parts: { pod } }).N);
   });
 } else console.log('  -- hand-made parts not in this checkout, skipped');
 
@@ -439,6 +451,23 @@ if (fs.existsSync(fwLeaf) && fs.existsSync(fwStem)) {
       const tip = [0, 1, 2].map((r) => it.m[12 + r] + leaf.length * (it.m[r] * leaf.axes.along[0] + it.m[4 + r] * leaf.axes.along[1] + it.m[8 + r] * leaf.axes.along[2]));
       assert.ok(tip[1] > it.m[13] && tip[1] < 1.5 * H, 'leaves rise from the node');
     }
+    // no leaf through another (the proxies, curled as the shader curls them), and the dew on the leaves
+    const PX = leaf.proxy, Nm = leaf.axes.normal, crowd = new Crowd(0.025), mids = [];
+    for (const it of p.inst) {
+      const pts = [];
+      for (let i = 0; i < PX.cols * PX.rows; i++) {
+        const v = Math.floor(i / PX.cols) / (PX.rows - 1), c = it.o * 0.45 * v * v, q = [0, 1, 2].map((k) => PX.p[i * 3 + k] + Nm[k] * c);
+        pts.push([0, 1, 2].map((r) => it.m[r] * q[0] + it.m[4 + r] * q[1] + it.m[8 + r] * q[2] + it.m[12 + r]));
+        if (i % PX.cols === 1) mids.push(pts[pts.length - 1]);
+      }
+      const t = gridTris(pts, PX.cols, PX.rows); assert.ok(crowd.fits(t), 'a leaf through another'); crowd.add(t);
+    }
+    const dewM = p.M.find((m) => m.name === 'Dew');
+    assert.ok(dewM && dewM.p.length > 0, 'dew on a wet mat');
+    for (let i = 0; i < dewM.p.length; i += 3 * 7) {
+      let best = 1e9; for (const q of mids) best = Math.min(best, Math.hypot(dewM.p[i] - q[0], dewM.p[i + 1] - q[1], dewM.p[i + 2] - q[2]));
+      assert.ok(best < 0.004, `a drop ${(best * 1000).toFixed(1)} mm from any leaf`);
+    }
     // a dry slope: old leaves
     const dry = makePlant('frostWeave', { parts, melt: 0.1 });
     const mean = (q) => q.inst.reduce((s, it) => s + it.o, 0) / q.inst.length;
@@ -455,16 +484,27 @@ if (fs.existsSync(tvFan)) {
     const make = (o) => makePlant('tidalVane', { parts: { fan }, ...o });
     const open = make({ open: 1 }), shut = make({ open: 0 }), half = make({ open: 0.5 });
     assert.deepEqual(make({ open: 1 }), open, 'repeatable');
-    const fm = open.M.find((m) => m.part === 'fan');
+    const fm = open.M.find((m) => m.name === 'Fan_1' && m.part === 'fan');
     assert.ok(fm && open.M.some((m) => m.name === 'Holdfast'), 'a textured fan on the generated holdfast');
     for (const v of fm.p) assert.ok(Number.isFinite(v));
     for (let i = 0; i < fm.uv.length; i++) assert.ok(fm.uv[i] >= 0 && fm.uv[i] <= 1);
     // the open plant is its height; closed it stands lower and narrower
     assert.ok(Math.abs(open.bounds[4] - 0.17) < 1e-6);
     assert.ok(shut.bounds[4] < 0.85 * open.bounds[4] && half.bounds[4] <= open.bounds[4] + 1e-6);
-    const spread = (q) => { const f = q.M.find((m) => m.part === 'fan').p; let lo = 1e9, hi = -1e9; for (let i = 0; i < f.length; i += 3) { lo = Math.min(lo, f[i]); hi = Math.max(hi, f[i]); } return hi - lo; };
+    const spread = (q) => { const f = q.M.find((m) => m.name === 'Fan_1').p; let lo = 1e9, hi = -1e9; for (let i = 0; i < f.length; i += 3) { lo = Math.min(lo, f[i]); hi = Math.max(hi, f[i]); } return hi - lo; };
     assert.ok(spread(shut) < 0.45 * spread(open), `closed ${spread(shut).toFixed(3)} vs open ${spread(open).toFixed(3)} m across`);
     assert.ok(spread(half) < spread(open) && spread(half) > spread(shut));
+    // the stipe runs into the fan's foot without a break
+    const st = open.M.find((m) => m.name === 'Stipe_1'), fn = open.M.find((m) => m.name === 'Fan_1');
+    let top = -1, ti = 0; for (let i = 1; i < st.p.length; i += 3) if (st.p[i] > top) { top = st.p[i]; ti = i - 1; }
+    let gap = 1e9; for (let i = 0; i < fn.p.length; i += 3) gap = Math.min(gap, Math.hypot(fn.p[i] - st.p[ti], fn.p[i + 1] - st.p[ti + 1], fn.p[i + 2] - st.p[ti + 2]));
+    assert.ok(gap < 0.002, `stipe top ${(gap * 1000).toFixed(1)} mm from the fan`);
+    for (let i = 0; i < fn.n.length; i++) assert.ok(Number.isFinite(fn.n[i]), 'fan normals');
+    // fans do not cut through each other, and the tide does not change how many there are
+    for (const seed of [48, 731, 2900]) {
+      const counts = [1, 0.5, 0].map((o) => make({ seed, fans: 3, open: o }).M.filter((m) => m.name.startsWith('Fan')).length);
+      assert.ok(counts.every((c) => c === counts[0]), `${seed}: ${counts}`);
+    }
     // the plain generator still works, with its own slider
     assert.ok(makePlant('tidalVane', { open: 0 }).tri > 0);
   });

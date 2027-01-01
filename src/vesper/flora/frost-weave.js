@@ -5,7 +5,7 @@
 // and tip, each leaf edged with silver hairs. `melt` (0 dry .. 1 wet) is the
 // reading the atlas teaches: dry old leaves grey and curled, wet ones wine-red.
 // Geometry authored in cm, Y up; see kit.js for the conventions.
-import { C, S, PI, TAU, Y, abs, add, at, bead, clip, cross, finish, fork, lerp3, max, mesh, min, mix, mul, pow, rng, sheet, smooth, sub, twig, unit } from './kit.js';
+import { C, S, PI, TAU, Y, abs, add, at, bead, clip, cross, finish, fork, lerp3, max, mesh, min, mix, mul, pow, rng, sheet, smooth, sub, twig, unit, Crowd, gridTris } from './kit.js';
 
 // the leaves take the matte class: under their felt they do not shine as the
 // coil's cuticle does; only the silver hairs (class 0) catch the light
@@ -22,7 +22,7 @@ export function make(opts = {}) {
   // stolon segment whose texture wraps the runners, its node ring on every node
   const leafM = config.parts && config.parts.leaf && config.parts.leaf.axes ? config.parts.leaf : null;
   const stemM = config.parts && config.parts.stem && config.parts.stem.kind === 'vesper-stem' ? config.parts.stem : null;
-  const inst = [];
+  const inst = [], crowd = new Crowd(2.5);
   if (stemM) stems.part = 'stem';
   fuzz.tex = 2;    // the leaves keep the bark layer: felted, dark
 
@@ -67,12 +67,36 @@ export function make(opts = {}) {
       };
       if (leafM) {
         // the modelled leaf: base on the node, along the rosette's direction, width and length from the
-        // generator, the face that is up in the model facing up (cupped like the generated one)
+        // generator, the face that is up in the model facing up (cupped like the generated one). It
+        // must not pass through a leaf already placed: turned a little, lifted to lie over it, a little
+        // smaller, a few times; else left out.
         const A = leafM.axes.along, Wm = leafM.axes.across, Nm = leafM.axes.normal, Lm = leafM.length, Wd = Math.max(...leafM.width) * Lm;
-        const nUp = unit(cross(sideDir, up)), sa = len / Lm, sw = wid / Wd, sn = 0.5 * (sa + sw) * (1 + 0.6 * old);
-        const col = (jj) => [0, 1, 2].map((r) => sideDir[r] * sw * Wm[jj] + up[r] * sa * A[jj] + nUp[r] * sn * Nm[jj]);
-        const c0 = col(0), c1 = col(1), c2 = col(2);
-        inst.push({ part: 'leaf', m: [...c0, 0, ...c1, 0, ...c2, 0, ...base, 1], c: g(0.85, 1.1), o: old });
+        const PX = leafM.proxy, tint = g(0.85, 1.1), turn = g() < 0.5 ? 1 : -1;
+        let put = null;
+        // the rosette shingles: each leaf from a small ring round the node, the later (inner, younger)
+        // ones a little higher and more upright, so they lie over the earlier ones
+        const b0 = add(add(node.p, [0, 0.3 + 0.045 * j * size, 0]), mul(dir, 0.12 * size)), r0 = rise + 0.06 * j;
+        for (let t = 0; t < 8 && !put; t++) {
+          const a2 = a + turn * (t % 2 ? -1 : 1) * 0.12 * Math.ceil(t / 2), d2 = [C(a2), 0, S(a2)], s2 = [-S(a2), 0, C(a2)];
+          const tl = Math.atan(r0 + 0.25 * t), u2 = unit(add(mul(d2, C(tl)), mul(Y, S(tl)))), k2 = pow(0.95, t), base = add(b0, [0, 0.03 * t * size, 0]);
+          const nUp = unit(cross(s2, u2)), sa = len * k2 / Lm, sw = wid * k2 / Wd, sn = 0.5 * (sa + sw) * (1 + 0.6 * old);
+          const col = (jj) => [0, 1, 2].map((r) => s2[r] * sw * Wm[jj] + u2[r] * sa * A[jj] + nUp[r] * sn * Nm[jj]);
+          const c0 = col(0), c1 = col(1), c2 = col(2);
+          const world = (q, v) => { const x = q[0] + Nm[0] * old * 0.45 * v * v, y = q[1] + Nm[1] * old * 0.45 * v * v, z = q[2] + Nm[2] * old * 0.45 * v * v; return [0, 1, 2].map((r) => base[r] + c0[r] * x + c1[r] * y + c2[r] * z); };
+          const pts = [];
+          if (PX) for (let i = 0; i < PX.cols * PX.rows; i++) pts.push(world(PX.p.slice(i * 3, i * 3 + 3), Math.floor(i / PX.cols) / (PX.rows - 1)));
+          const tris = PX ? gridTris(pts, PX.cols, PX.rows) : [];
+          if (!PX || crowd.fits(tris)) { if (PX) crowd.add(tris); put = { m: [...c0, 0, ...c1, 0, ...c2, 0, ...base, 1], pts, nUp, s2, u2, k2 }; }
+        }
+        if (put) {
+          inst.push({ part: 'leaf', m: put.m, c: tint, o: old });
+          // dew rests in the cup, on the midrib
+          if (dew && !lod && melt > 0.2 && g() < 0.55 * melt && PX) {
+            const v = g(0.35, 0.75) * (PX.rows - 1), j = Math.floor(v), f = v - j, mid = (jj) => put.pts[jj * PX.cols + 1];
+            const p = add(mul(mid(j), 1 - f), mul(mid(Math.min(PX.rows - 1, j + 1)), f)), rr = g(0.07, 0.15) * size * put.k2;
+            bead(drops, at(p, put.nUp, rr * 0.8), rr, [put.s2, put.nUp, put.u2], lod);
+          }
+        }
       }
       sheet(leaves, lod ? 2 : 4, lod ? 3 : 6, (u, v) => {
         const rim = pow(abs(u * 2 - 1), 6), vein = pow(1 - abs(u * 2 - 1), 10) * smooth(0, 0.7, 1 - v);
@@ -92,7 +116,7 @@ export function make(opts = {}) {
         }
         fuzz.idx.push(s0, s0 + 1, s0 + 2, s0 + 3, s0 + 5, s0 + 4);
       }
-      if (dew && !lod && melt > 0.2 && g() < 0.55 * melt) bead(drops, add(leaf(0.5, g(0.4, 0.8)), [0, 0.12, 0]), g(0.07, 0.15) * size, [sideDir, Y, dir], lod);
+      if (!leafM && dew && !lod && melt > 0.2 && g() < 0.55 * melt) bead(drops, add(leaf(0.5, g(0.4, 0.8)), [0, 0.12, 0]), g(0.07, 0.15) * size, [sideDir, Y, dir], lod);
     }
     // rootlets into the gravel under each node
     if (!lod && g() < 0.8) for (let q = 0; q < 3; q++) {

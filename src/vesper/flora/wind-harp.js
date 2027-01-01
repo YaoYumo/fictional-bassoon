@@ -148,7 +148,7 @@ export const species = {
     { key: 'gust', zh: '当下风向 (°)', min: -180, max: 180, step: 5, note: '相对常年风向；悬垂叶尖指向当下风向，与主干弯向相反时说明风已转向' },
     { key: 'humidity', zh: '雾量', min: 0, max: 100, note: '雾多叶片更密、更长、更润' },
     { key: 'fronds', zh: '叶片数量', min: 0, max: 200, step: 5, note: '0 = 随种子' },
-    { key: 'forms', zh: '羽状叶比例', min: 0, max: 1, step: 0.05, note: '单条带状叶与羽状叶（中脉 + 两侧小叶，三分之一卷曲下垂）的混合；0 = 全部带状' },
+    { key: 'form', zh: '叶片形态', min: 0, max: 3, step: 1, note: '整株一种：1 带状单叶 · 2 羽状（中脉 + 两侧小叶）· 3 卷曲下垂；0 = 随种子' },
   ],
   asset: { dir: ASSET_DIR, place: placeLeaves, trunk: makeTrunk, foot: FOOT },
   make, mats,

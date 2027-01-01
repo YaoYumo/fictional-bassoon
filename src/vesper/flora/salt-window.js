@@ -6,7 +6,7 @@
 // the crack are gone: the ground is the terrain's.) `plump`
 // (0 shrivelled .. 1 full) is the seep reading: "饱满的叶囊集中在渗水段".
 // Geometry authored in cm, Y up; see kit.js for the conventions.
-import { C, S, PI, TAU, Y, abs, add, at, clip, cross, dot, finish, fork, lerp3, max, mesh, min, mix, mul, pow, rng, sheet, smooth, sphere, sub, twig, unit } from './kit.js';
+import { C, S, PI, TAU, Y, abs, add, at, clip, cross, dot, finish, fork, lerp3, max, mesh, min, mix, mul, pow, rng, sheet, smooth, sphere, sub, twig, unit, Crowd, gridTris } from './kit.js';
 
 export const mats = [['Pod • lamina', 0.02, 0.36], ['Salt crust', 0, 0.8], ['Taproot', 0, 0.7], ['Condensation', 0.22, 0.125]];
 
@@ -45,21 +45,36 @@ export function make(opts = {}) {
   const pods = mesh('Pods', 0), salt = mesh('Salt', 1), tap = mesh('Taproot', 2), shed = mesh('Shed', 0);
   pods.tex = 2; salt.tex = 2; shed.tex = 2;
   const count = config.pods || Math.floor(r(6, 12));
-  const placed = [];
+  const placed = [], crowd = new Crowd(3), model0 = config.parts && config.parts.pod;
   for (let i = 0; i < count; i++) {
     const g = fork(seed, 20 + i);
     // along the crack, the central pods taller and upright, the outer leaning out
     const f = count > 1 ? i / (count - 1) : 0.5, along = (f - 0.5) * 2;
-    const x = along * g(2.6, 3.6) + g(-0.5, 0.5), z = g(-1.0, 1.0), centre = 1 - abs(along);
-    const out = unit([x * 0.6 + g(-0.2, 0.2), 0, z + g(-0.2, 0.2)]);
-    const lean = mix(0.75, 0.12, centre) * g(0.8, 1.2);
-    const axis = unit(add(mul(Y, C(lean)), mul(out, S(lean))));
-    const L = mix(4.5, 8.5, centre) * g(0.85, 1.12) * (0.8 + 0.2 * plump), Rm = L * g(0.36, 0.44);
-    const o = [x, -0.6 + 0.3 * (1 - centre), z];
-    // the window faces the light: outward and up
-    const face = unit(add(out, [0, 0.6, 0])), pl = plump * g(0.85, 1.1);
-    pod(pods, o, axis, face, L, Rm, pl, g, lod);
-    placed.push({ o, axis, L, Rm, out, face, pl, tint: g(0.9, 1.06) });
+    const x0 = along * g(2.6, 3.6) + g(-0.5, 0.5), z0 = g(-1.0, 1.0), centre = 1 - abs(along);
+    const jx = g(-0.2, 0.2), jz = g(-0.2, 0.2), lean0 = mix(0.75, 0.12, centre) * g(0.8, 1.2);
+    const L = mix(4.5, 8.5, centre) * g(0.85, 1.12) * (0.8 + 0.2 * plump), Rm = L * g(0.36, 0.44), pl = plump * g(0.85, 1.1), tint = g(0.9, 1.06);
+    // no pod through another: spread along the crack, off it, leaning out further; else left out
+    for (let t = 0; t < 14; t++) {
+      const x = x0 * (1 + 0.08 * t) + Math.sign(x0 || 1) * 0.25 * t, z = z0 + Math.sign(z0 || 1) * 0.35 * t, lean = lean0 + 0.07 * t;
+      const out = unit([x * 0.6 + jx, 0, z + jz]);
+      const axis = unit(add(mul(Y, C(lean)), mul(out, S(lean))));
+      const o = [x, -0.6 + 0.3 * (1 - centre), z];
+      // the window faces the light: outward and up
+      const face = unit(add(out, [0, 0.6, 0]));
+      // its proxy: the lathe's outline (the modelled pod is a little slimmer), coarse
+      const side = unit(cross(axis, face)), fwd = unit(cross(side, axis)), girth = Rm * (0.72 + 0.28 * pl) * (model0 ? 0.82 : 1) * 0.95;
+      const pts = [];
+      for (let j = 0; j <= 6; j++) {
+        const v = 0.04 + 0.92 * j / 6, prof = pow(S(PI * pow(v, 0.62)), 0.6) * (1 - 0.12 * smooth(0.7, 1, v));
+        for (let q = 0; q <= 8; q++) { const ph = q / 8 * TAU; pts.push(add(add(o, mul(axis, L * v * (model0 ? 1.05 : 1))), add(mul(fwd, C(ph) * girth * prof), mul(side, S(ph) * girth * prof)))); }
+      }
+      const tris = gridTris(pts, 9, 7);
+      if (!crowd.fits(tris)) continue;
+      crowd.add(tris);
+      pod(pods, o, axis, face, L, Rm, pl, g, lod);
+      placed.push({ o, axis, L, Rm, out, face, pl, tint });
+      break;
+    }
   }
   // ---- salt: grains caking the lower half of each pod and the crack lips
   const model = config.parts && config.parts.pod, grains = lod ? 0 : Math.floor(mix(60, 260, crust) * (model ? 0.35 : 1));
@@ -88,6 +103,22 @@ export function make(opts = {}) {
       return { p: add(add(o, mul(X, L * v)), add(mul(Z, across), [0, lift, 0])), c: mul(SHED, 0.85 + 0.2 * S(v * 7 + u * 3)) };
     }, 0.03);
   }
+  // ---- each pod's own roots: fibres from its foot, out over the ground and down into it
+  if (roots) placed.forEach((P, i) => {
+    const g = fork(seed, 8000 + i), n = lod ? 2 : Math.floor(g(3, 6));
+    for (let k = 0; k < n; k++) {
+      const a = Math.atan2(P.out[2], P.out[0]) + (k / n - 0.5) * 2.4 + g(-0.3, 0.3), d = [C(a), 0, S(a)];
+      // out over the ground, half buried and wandering, then down into it (hugging the ground, not stilts)
+      const start = add(P.o, add(mul(d, P.Rm * 0.3), [0, 0.3, 0])), pts = [start], seg = P.L * g(0.08, 0.12);
+      let hd = a;
+      for (let j = 1; j <= (lod ? 3 : 7); j++) {
+        hd += g(-0.4, 0.4);
+        const q = pts[j - 1], y = j < 5 ? Math.max(-0.02 * P.L, q[1] - 0.3 * seg) : q[1] - g(0.6, 0.9) * seg;
+        pts.push([q[0] + C(hd) * seg, y, q[2] + S(hd) * seg]);
+      }
+      twig(tap, pts, P.Rm * g(0.05, 0.075), lod ? 3 : 5, mul(ROOT, g(0.8, 1.1)));
+    }
+  });
   // ---- the taproot, down the crack to the wet layer
   if (roots) {
     const g = fork(seed, 9000), pts = [[0, -0.3, 0]];
@@ -99,7 +130,7 @@ export function make(opts = {}) {
       twig(tap, q, 0.09, 3, ROOT);
     }
   }
-  const res = finish([pods, salt, shed, tap], clip(config.height, 5, 12), { N: count, config });
+  const res = finish([pods, salt, shed, tap], clip(config.height, 5, 12), { N: placed.length, config });
   if (model) {
     // the hand-made pod in place of each lathe (which still set the plant's size): its base on the
     // pod's foot, its axis along the pod's, its window turned to the pod's window side, its girth by plumpness
@@ -123,6 +154,7 @@ export const species = {
   defaults: { seed: 1312, plump: 0.8, salt: 0.6, pods: 0, height: 9, roots: true, lod: 0 },
   seeds: [1312, 7, 260, 4321, 88, 1999],
   view: { yaw: 0.25, pitch: 0.38 },
+  ground: -0.001,   // the viewer's ground (m), at the pods' feet: the deep taproot must not sink it
   // the hand-made pod (tools/vesper/bake-flora-asset.py saltWindow), instanced; the rest is generated
   parts: { dir: 'design/vesper/flora/saltWindow/', files: { pod: 'pod.glb' } },
   params: [

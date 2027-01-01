@@ -150,7 +150,7 @@ The first one is 风梳木 (`windHarp`).
     axes in the extras. A copy is placed in every rosette position the generator makes, sized to it.
     On a dry slope the old leaves curl and grey (a per-instance `aOld`). The stolon segment becomes a
     tiling texture (`vesper-stem`) for the generated runners, with its node ring on every node. The
-    hair blades are dropped, since the card has its own silver hairs. Rootlets and dew stay generated.
+    hair blades are dropped, since the card has its own silver hairs. Rootlets stay generated.
   - **潮扇** (`tidalVane/fan.glb`): the fan is baked in polar coordinates about the stipe top (u the
     angle across it, v out along a rib) onto a cut-out card. The extras describe the open shape:
     its plane, the angle range, each rib's length, a grid of the curl, and the modelled ribs traced
@@ -160,11 +160,28 @@ The first one is 风梳木 (`windHarp`).
       the traced ribs deeply enough to take up its width;
     - in between, the two blend and the pleats deepen.
 
-    The size is the open form's, so closed it stands lower. The holdfast, stipe and dew stay generated.
-  - **风梳木 leaf forms** (风梳木叶片.png): 羽状叶比例 sets how many of the fronds are pinnate rather
-    than single straps. A pinnate frond is a generated arched midrib with narrow strap leaflets in
-    pairs: small copies of the strap's LOD1, scaled along the card's own axes (`axes` in leaf.glb).
-    A third of them weep: the midrib hooks over and the leaflets hang. At 0, the tree is as before.
+    The size is the open form's, so closed it stands lower. The holdfast and dew stay generated. The
+    stipe is its own mesh (`Stipe_n`) textured from the fan's foot, and the fan's rays start from a
+    ring the stipe's size (not a point). Right at the foot the fan is always the closed sleeve round
+    the stipe's top, opening out above it, so there is no break at the joint at any tide. The bake
+    keeps the card solid below 10% of its height (the modelled foot narrows to nothing there).
+  - **风梳木 leaf forms** (风梳木叶片.png): a tree carries one form. 叶片形态 (`form`): 0 picks it
+    from the seed (`formOf`; the preset seeds show each twice, 4410 keeps the straps), 1 single
+    straps, 2 pinnate, 3 weeping. A pinnate frond is a generated arched midrib with narrow strap
+    leaflets in pairs: small copies of the strap's LOD1, scaled along the card's own axes (`axes` in
+    leaf.glb). A weeping frond's midrib hooks over and its leaflets hang.
+  - **No leaf through another.** Leaf bakes also write a coarse proxy of the card (`proxy` in the
+    extras: 3×7 points from the base, column 1 the midrib). As leaves are placed, each proxy is
+    tested against those already placed (`Crowd` in kit.js: a hash grid of triangles and a
+    triangle–triangle test). One that would cut through another is turned, tilted, shrunk or lifted
+    a few times, and dropped if it never fits. 霜绒毯 rosettes are shingled (each ring a little higher
+    and more upright than the last) so that nearly all leaves fit. 潮扇's extra fans and 盐窗囊's
+    pods are tested the same way; a fan is tested both open and as it is, so the tide never changes
+    how many there are.
+  - **Dew** (霜绒毯) sits on a placed leaf's midrib, never in the air.
+  - **盐窗囊 roots**: besides the taproot down the crack, every pod has 3–6 fibres of its own from
+    its foot, creeping out half buried and then down. The viewer's ground sits at the pods' feet
+    (`ground` in the species).
   - `flora.show(id, { procedural: true })` shows the plain generator, to compare.
   - `bake-flora-asset.py` knows what each plant is made of (`PLANTS`): `copperCoil` → leaf,
     `saltWindow` → pod, `frostWeave` → leaf and stem, `tidalVane` → fan, `windHarp` → trunk and
