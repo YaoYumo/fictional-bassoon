@@ -5,7 +5,7 @@
 // `open` (0 exposed .. 1 submerged) blends the two forms, so a sluice wall of
 // them reads the tide: "展开的扇叶从下往上逐层增多，说明潮水正在上涨".
 // Geometry authored in cm, Y up; see kit.js for the conventions.
-import { C, S, PI, TAU, Y, abs, add, at, bead, clip, finish, fork, lerp3, max, min, mix, mul, pow, rng, sheet, smooth, sphere, twig, unit, mesh } from './kit.js';
+import { C, S, PI, TAU, Y, abs, add, at, bead, clip, cross, finish, fork, lerp3, max, min, mix, mul, pow, rng, sheet, smooth, sphere, sub, twig, unit, vert, quad, mesh } from './kit.js';
 
 export const mats = [['Fan • lamina', 0.06, 0.30], ['Holdfast', 0, 0.55], ['Fibrous roots', 0, 0.68], ['Water film', 0.22, 0.125]];
 
@@ -16,6 +16,9 @@ export function make(opts = {}) {
   const { lod, dew } = config, seed = config.seed >>> 0, r = rng(seed), open = clip(config.open);
   const target = clip(config.height, 12, 22);
   const hold = mesh('Holdfast', 1), drops = mesh('WaterFilm', 3), fans = [];
+  // the hand-made fan (design/vesper/flora/tidalVane/fan.glb, baked in polar coordinates about the stipe
+  // top): the generator folds it; the holdfast and the stipe stay generated
+  const F = config.parts && config.parts.fan && config.parts.fan.kind === 'vesper-fan' ? config.parts.fan : null;
 
   // ---- the holdfast: a flattened, lobed pad gripping the rock
   sphere(hold, [0, 0.35, 0], [3.4, 0.75, 3.0], lod ? 12 : 26, lod ? 5 : 10, HOLD, 0.34, r(0, TAU));
@@ -25,6 +28,7 @@ export function make(opts = {}) {
     sphere(hold, add(mul([C(a), 0, S(a)], d), [0, 0.18, 0]), [1.2 * s, 0.35 * s, 0.95 * s], lod ? 7 : 12, lod ? 3 : 6, mul(HOLD, r(0.8, 1.2)), 0.3, a);
   }
 
+  let openTop = 0, nowTop = 0;
   const count = config.fans || (r() < 0.62 ? 1 : r() < 0.7 ? 2 : 3);
   for (let f = 0; f < count; f++) {
     const g = fork(seed, 50 + f), dd = fork(seed, 90 + f);
@@ -33,11 +37,37 @@ export function make(opts = {}) {
     const base = main ? [0, 0.6, 0] : add(mul(X, g(-1.5, 1.5)), [0, 0.5, g(-1, 1)]);
     // the stipe
     const R0 = 14.5 * scale * g(0.9, 1.1), stipe = R0 * 0.12, O = add(base, [0, stipe, 0]);
-    twig(hold, [base, add(base, [0, stipe * 0.5, 0.15]), O], 0.55 * scale, lod ? 4 : 7, HOLD, (t) => (0.75 - 0.3 * t) * scale, (t) => lerp3(HOLD, CREST, 0.5 * t));
+    twig(hold, [base, add(base, [0, stipe * 0.5, 0.15]), O], 0.55 * scale, lod ? 4 : 7, HOLD, (t) => (F ? 0.62 - 0.36 * t : 0.75 - 0.3 * t) * scale, (t) => lerp3(HOLD, F ? DEEP : CREST, 0.5 * t));
     // the fan
     const ribs = Math.round(g(16, 24)), A = mix(0.22, g(2.0, 2.5), open), skew = g(0.08, 0.28), asym = g(0.2, 0.45);
     const curl = g(0.10, 0.22) * open, ruffle = g(0.025, 0.05), pleat = mix(0.11, g(0.05, 0.075), open);
     const L = mesh('Fan_' + (f + 1), 0); L.tex = 2;
+    if (F) {
+      const mirror = f > 0 && g() < 0.5, fanP = modelFan(F, O, X, Z, R0, open, mirror), openP = modelFan(F, O, X, Z, R0, 1, mirror);
+      // the plant's height is the open fan's: closed, it stands lower
+      for (let i = 0; i <= 16; i++) for (let j = 1; j <= 4; j++) { const y = openP(i / 16, j / 4)[1], y2 = fanP(i / 16, j / 4)[1]; openTop = max(openTop, y); nowTop = max(nowTop, y2); }
+      // one textured sheet, u across and v out along the ribs (the double-sided card material); the
+      // columns fine enough for every fold
+      L.part = 'fan';
+      const cols = lod ? 30 : 96, rows = lod ? 6 : 18, e = 1e-3, r0 = L.p.length / 3;
+      for (let j = 0; j <= rows; j++) for (let i = 0; i <= cols; i++) {
+        const u = i / cols, v = pow(j / rows, 0.85), p = fanP(u, v);
+        const du = sub(fanP(min(1, u + e), v), fanP(max(0, u - e), v)), dv = sub(fanP(u, min(1, v + e)), fanP(u, max(e, v - e)));
+        const sh = 0.86 + 0.14 * g();
+        vert(L, p, unit(cross(du, dv)), u, v, [sh, sh, sh]);
+        if (i < cols && j < rows) { const k = r0 + j * (cols + 1) + i; quad(L, k, k + 1, k + cols + 2, k + cols + 1); }
+      }
+      fans.push(L);
+      if (dew && !lod) {
+        const n = Math.floor(mix(26, 8, open) * dd(0.6, 1.4));
+        for (let j = 0; j < n; j++) {
+          const u = dd(0.1, 0.9), v = dd(0.35, 0.92), p = fanP(u, v), T = unit(sub(fanP(u + 0.01, v), p)), A2 = unit(sub(fanP(u, v + 0.01), p)), N = unit(cross(T, A2));
+          const rr = dd(0.08, 0.2) * scale;
+          bead(drops, at(p, N, rr * 0.9), rr, [T, N, A2], lod);
+        }
+      }
+      continue;
+    }
     const cols = lod ? Math.max(12, ribs) : ribs * 4, rows = lod ? 6 : 18;
     const fan = (u, v) => {
       // open: a pleated half-disc, its upper edge higher on one side and curling over
@@ -73,7 +103,54 @@ export function make(opts = {}) {
       }
     }
   }
-  return finish([...fans, hold, drops], target, { N: count, config });
+  // with the modelled fan the size is set by the open form (closing it lowers the plant, as in the atlas)
+  const fit = F && openTop > 0 ? target * min(1, nowTop / openTop) : target;
+  return finish([...fans, hold, drops], fit, { N: count, config });
+}
+
+// The modelled fan, folded. Open (1) it is as modelled: the ribs fanned out in its plane at their own
+// lengths, leaning as it leans, curled off the plane as it curls. Closed (0) it is the atlas's spindle:
+// the blade gathered round the stipe's axis like a shut umbrella, the ribs evened out so it comes to a
+// point, pleated along the modelled ribs deeply enough to take up the blade's width. In between the two
+// blend, the pleats deepening as the blade gathers. cm, like the rest of the generator.
+function modelFan(F, O, X, Z, R0, open, mirror) {
+  const k = R0 / Math.max(...F.rib_len), span = F.amax - F.amin, lean = (F.amin + F.amax) / 2;
+  const meanRib = F.rib_len.reduce((a, b) => a + b, 0) / F.rib_len.length, Rc = 0.78 * meanRib * k;
+  const o = smooth(0, 1, open), Xs = mirror ? mul(X, -1) : X;
+  const ribLen = (u) => { const x = clip(u) * (F.rib_len.length - 1), i = Math.min(F.rib_len.length - 2, Math.floor(x)); return mix(F.rib_len[i], F.rib_len[i + 1], x - i) * k; };
+  const hAt = (u, v) => {
+    const { cols, rows, v: hv } = F.h, x = clip(u) * (cols - 1), y = clip(v) * (rows - 1), i = Math.min(cols - 2, Math.floor(x)), j = Math.min(rows - 2, Math.floor(y)), fx = x - i, fy = y - j;
+    const at2 = (a, b) => hv[b * cols + a];
+    return mix(mix(at2(i, j), at2(i + 1, j), fx), mix(at2(i, j + 1), at2(i + 1, j + 1), fx), fy) * k;
+  };
+  const RV = F.ribs.v, RU = F.ribs.u;
+  // where u sits between the ribs at v: 0 on a rib, 1 halfway to the next; and that gap (in u)
+  const pleat = (u, v) => {
+    const y = clip((v - RV[0]) / (RV[RV.length - 1] - RV[0])) * (RV.length - 1), j = Math.min(RV.length - 2, Math.floor(y)), fy = y - j;
+    const rs = RU.map((t) => mix(t[j], t[j + 1], fy));
+    const gap = (rs[rs.length - 1] - rs[0]) / Math.max(1, rs.length - 1);
+    let lo, hi;
+    if (u < rs[0]) { lo = rs[0] - gap * Math.ceil((rs[0] - u) / gap); hi = lo + gap; }
+    else if (u >= rs[rs.length - 1]) { lo = rs[rs.length - 1] + gap * Math.floor((u - rs[rs.length - 1]) / gap); hi = lo + gap; }
+    else { let i = 0; while (rs[i + 1] <= u) i++; lo = rs[i]; hi = rs[i + 1]; }
+    const t = (u - lo) / Math.max(1e-6, hi - lo);
+    return { tri: 4 * abs(t - 0.5) - 1, gap: hi - lo };          // +1 on the ribs (the crests), -1 between
+  };
+  return (u, v) => {
+    const a = F.amin + clip(u) * span, rr = v * mix(Rc, ribLen(u), o);
+    // open: in the fan's plane
+    const ao = a, po = add(add(mul(Xs, S(ao) * rr), mul(Y, C(ao) * rr)), mul(Z, hAt(u, v)));
+    // closed: round the axis; the spindle's girth swells and comes to a point
+    const psi = (u - 0.5) * TAU * 0.94, girth = Rc * 0.15 * pow(S(PI * pow(clip(v), 0.8)), 0.9);
+    const radial = add(mul(Xs, S(psi)), mul(Z, C(psi)));
+    const pc = add(mul(Y, Rc * 1.05 * v), mul(radial, girth));
+    // the pleats: each gap between ribs folds in two; how far it folds is what the blade's width must lose
+    const { tri, gap } = pleat(u, v), seg = rr * gap * span / 2;
+    const want = mix(TAU * 0.94 * girth / max(1e-6, rr * span), 1, o);      // the width left, as a share of the blade's
+    const fold = clip(want, 0, 0.985), depth = tri * seg * Math.sqrt(1 - fold * fold) * 0.5;
+    const nrm = unit(add(mul(radial, 1 - o), mul(Z, o + 1e-3)));
+    return add(add(O, add(mul(pc, 1 - o), mul(po, o))), mul(nrm, depth));
+  };
 }
 
 export const species = {
@@ -81,6 +158,8 @@ export const species = {
   defaults: { seed: 6120, open: 1, height: 17, fans: 0, dew: true, lod: 0 },
   seeds: [6120, 48, 731, 2900, 11, 4096],
   view: { yaw: -0.25, pitch: 0.18 },
+  // the hand-made fan (tools/vesper/bake-flora-asset.py tidalVane); the holdfast, stipe and folding are generated
+  parts: { dir: 'design/vesper/flora/tidalVane/', files: { fan: 'fan.glb' } },
   params: [
     { key: 'open', zh: '浸没 / 展开', min: 0, max: 1, step: 0.05, note: '退潮 · 合拢 / 涨潮 · 展开' },
     { key: 'height', zh: '株高 (cm)', min: 12, max: 22, step: 0.5 },

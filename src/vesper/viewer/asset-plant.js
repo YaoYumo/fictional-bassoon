@@ -63,7 +63,7 @@ function translucent(mat, k, tint = [0.85, 1.1, 0.95]) {
 // The generator gets each part's extras (measurements); meshes it tags `part` are drawn in the part's
 // material, and its `inst` list places copies of the part's own mesh.
 const partCache = new Map();
-const LEAF_TINT = { copperCoil: [1.0, 0.6, 0.3] };
+const LEAF_TINT = { copperCoil: [1.0, 0.6, 0.3], tidalVane: [0.9, 0.62, 0.22] };
 
 export function loadParts(species) {
   const { dir, files } = species.parts;
@@ -78,8 +78,8 @@ export function loadParts(species) {
         out.lods[name] = lods.map((m) => m || lods[0]);
         const src = lods[0].material;
         for (const t of [src.map, src.normalMap, src.roughnessMap]) if (t) t.anisotropy = 8;
-        if (info.kind === 'vesper-leaf') {
-          // (a) a card the generator bends itself (铜卷叶): its own normals and colours, no tangents
+        if (info.kind === 'vesper-leaf' || info.kind === 'vesper-fan') {
+          // (a) a card the generator bends itself (铜卷叶, 潮扇's fan): its own normals and colours, no tangents
           // (derivative tangents flip green)
           const mat = src.clone();
           mat.alphaTest = 0.5; mat.transparent = false; mat.side = THREE.DoubleSide; mat.vertexColors = true;

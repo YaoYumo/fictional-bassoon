@@ -422,4 +422,28 @@ if (fs.existsSync(fwLeaf) && fs.existsSync(fwStem)) {
   });
 }
 
+const tvFan = new URL('../../design/vesper/flora/tidalVane/fan.glb', import.meta.url);
+if (fs.existsSync(tvFan)) {
+  ok('潮扇 with the hand-made fan: open as modelled, folded into a pointed spindle along its ribs when the tide is out', () => {
+    const fan = glbExtras(tvFan);
+    assert.equal(fan.kind, 'vesper-fan'); assert.ok(fan.ribs.u.length >= 8 && fan.amax > fan.amin);
+    for (let j = 0; j < fan.ribs.v.length; j++) for (let i = 1; i < fan.ribs.u.length; i++) assert.ok(fan.ribs.u[i][j] >= fan.ribs.u[i - 1][j], 'ribs in order');
+    const make = (o) => makePlant('tidalVane', { parts: { fan }, ...o });
+    const open = make({ open: 1 }), shut = make({ open: 0 }), half = make({ open: 0.5 });
+    assert.deepEqual(make({ open: 1 }), open, 'repeatable');
+    const fm = open.M.find((m) => m.part === 'fan');
+    assert.ok(fm && open.M.some((m) => m.name === 'Holdfast'), 'a textured fan on the generated holdfast');
+    for (const v of fm.p) assert.ok(Number.isFinite(v));
+    for (let i = 0; i < fm.uv.length; i++) assert.ok(fm.uv[i] >= 0 && fm.uv[i] <= 1);
+    // the open plant is its height; closed it stands lower and narrower
+    assert.ok(Math.abs(open.bounds[4] - 0.17) < 1e-6);
+    assert.ok(shut.bounds[4] < 0.85 * open.bounds[4] && half.bounds[4] <= open.bounds[4] + 1e-6);
+    const spread = (q) => { const f = q.M.find((m) => m.part === 'fan').p; let lo = 1e9, hi = -1e9; for (let i = 0; i < f.length; i += 3) { lo = Math.min(lo, f[i]); hi = Math.max(hi, f[i]); } return hi - lo; };
+    assert.ok(spread(shut) < 0.45 * spread(open), `closed ${spread(shut).toFixed(3)} vs open ${spread(open).toFixed(3)} m across`);
+    assert.ok(spread(half) < spread(open) && spread(half) > spread(shut));
+    // the plain generator still works, with its own slider
+    assert.ok(makePlant('tidalVane', { open: 0 }).tri > 0);
+  });
+}
+
 console.log(`vespertest: ${passed} passed`);

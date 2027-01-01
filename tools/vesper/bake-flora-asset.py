@@ -819,6 +819,163 @@ def bake_stem(src, out, TW=256, TH=512, SS=2, fade=0.15):
     print(f'stem: {len(I)} tris -> {TW}x{bc.shape[0]} tiling texture; radius {R0:.4f}, repeat {seg_len:.3f}, ring at v {ring:.2f}; {out.stat().st_size / 1e6:.2f} MB')
 
 
+# ----------------------------------------------------------------------------- fan
+def bake_fan(src, out, TW=1024, TH=512, SS=2, grid=((36, 14), (14, 6)), HC=(33, 17)):
+    """A pleated fan on a stipe (潮扇) -> a card in polar coordinates about the stipe top, where the ribs
+    meet: u across the fan (the angle), v out along a rib (the radius over that rib's length). The
+    high-poly blade is baked onto it as for the leaves (cut-out colour, normal and roughness maps), and
+    the extras describe the open shape so a generator can fold it: the fan's plane (e1 across, e2 up,
+    n = e1 x e2), the angle range, each rib's length, the surface's height off the plane (a grid), and
+    where the modelled ribs lie (u), which is where the folds go. The holdfast and the stipe below the
+    fan are left to the generator."""
+    m = load_mesh(src); P, Nv, UV, I = m['P'], m['N'], m['UV'], m['I']
+    H = float(P[:, 1].max())
+    # the origin: the top of the narrowest stretch of the stipe, above the holdfast
+    ys = np.linspace(0.04 * H, 0.25 * H, 43); wid = []
+    for y in ys:
+        sel = np.abs(P[:, 1] - y) < 0.006 * H
+        wid.append(np.ptp(P[sel, 0]) + np.ptp(P[sel, 2]) if sel.sum() > 3 else 9.0)
+    wid = np.array(wid); k = int(np.nonzero(wid < 1.25 * wid.min())[0].max())
+    sel = np.abs(P[:, 1] - ys[k]) < 0.006 * H; O = P[sel].mean(0)
+    fan = P[:, 1] > O[1] - 0.004 * H
+    q = P - O
+    c_ = q[fan].mean(0); nrm = np.linalg.svd(q[fan] - c_, full_matrices=False)[2][2]
+    if nrm[2] < 0: nrm = -nrm                                              # facing +z (the model's front)
+    e2 = norm(np.array([0, 1.0, 0]) - nrm * nrm[1]); e1 = np.cross(e2, nrm)    # e1 x e2 = n
+    x, y, h = q @ e1, q @ e2, q @ nrm
+    a = np.arctan2(x, y); r = np.hypot(x, y)
+    far = fan & (r > 0.25 * r[fan].max())
+    amin, amax = np.percentile(a[far], 0.1), np.percentile(a[far], 99.9)
+    pad = 0.015 * (amax - amin); amin -= pad; amax += pad
+    # each rib's length: the outermost vertex per angle, an envelope over the knobs of the margin
+    nb = 96; edges = np.linspace(amin, amax, nb + 1); rm = np.zeros(nb)
+    for i in range(nb):
+        s_ = fan & (a >= edges[i]) & (a < edges[i + 1]); rm[i] = r[s_].max() if s_.any() else 0
+    rm = np.where(rm > 0, rm, np.interp(np.arange(nb), np.nonzero(rm > 0)[0], rm[rm > 0]))
+    rm = smooth1(ndimage.maximum_filter1d(rm, 5), 2) * 1.02
+    ac = (edges[:-1] + edges[1:]) / 2
+    rib_len = lambda aa: np.interp(aa, ac, rm)
+    u = (a - amin) / (amax - amin); v = r / rib_len(a)
+    It = I[fan[I].all(1)]
+    It = It[np.ptp(u[It], 1) < 0.25]                                       # not the slivers round the origin
+    # the height off the plane, smoothed to what a card can carry: the middle of the two faces
+    LW, LH = 256, 128
+    xy = np.stack([u * LW, v * LH], 1)[It]
+    fb = [raster(xy, h[It][..., None], h[It], LW, LH, keep) for keep in (True, False)]
+    cov = fb[0][2] & fb[1][2]
+    mid = fill_empty(((fb[0][0] + fb[1][0]) / 2), cov)[..., 0]
+    mid = ndimage.gaussian_filter(mid, (LH / HC[1] * 0.7, LW / HC[0] * 0.7), mode='nearest')
+    def hmid(uu, vv):
+        return ndimage.map_coordinates(mid, [np.clip(vv * LH - 0.5, 0, LH - 1).ravel(), np.clip(uu * LW - 0.5, 0, LW - 1).ravel()],
+                                       order=1, mode='nearest').reshape(np.shape(uu))
+    def surf(uu, vv):
+        uu = np.asarray(uu, float); vv = np.asarray(vv, float)
+        aa = amin + np.clip(uu, 0, 1) * (amax - amin); rr = np.clip(vv, 0, 1) * rib_len(aa)
+        return O + (np.sin(aa) * rr)[..., None] * e1 + (np.cos(aa) * rr)[..., None] * e2 + hmid(uu, vv)[..., None] * nrm
+    rel = h - hmid(u, v)
+    BW, BH = TW * SS, TH * SS
+    xy = np.stack([u * BW, v * BH], 1)[It]
+    dPdu, dPdb = tri_frames(P, UV, I); dPdu, dPdb = dPdu[fan[I].all(1)], dPdb[fan[I].all(1)]
+    dPdu = dPdu[np.ptp(u[I[fan[I].all(1)]], 1) < 0.25]; dPdb = dPdb[np.ptp(u[I[fan[I].all(1)]], 1) < 0.25]
+    attrs = np.concatenate([UV, Nv], 1)[It]
+    tex = {k_: np.asarray(tex_image(m, k_).convert('RGB'), np.float32) / 255 for k_ in ('baseColorTexture', 'normal', 'metallicRoughnessTexture')}
+    gu, gv = np.meshgrid((np.arange(BW) + 0.5) / BW, (np.arange(BH) + 0.5) / BH)
+    e = 0.5
+    Su = surf(gu + e / BW, gv) - surf(gu - e / BW, gv); Sv = surf(gu, gv + e / BH) - surf(gu, gv - e / BH)
+    Nc = norm(np.cross(Su, Sv))
+    res = {}
+    for side, keep in (('front', True), ('back', False)):
+        buf, tid, cv = raster(xy, attrs, rel[It], BW, BH, keep)
+        uvs = buf[..., :2]; nn = norm(buf[..., 2:5]); t = np.clip(tid, 0, None)
+        nw = from_tangent(sample(tex['normal'], uvs) * 2 - 1, nn, dPdu[t], dPdb[t])
+        if side == 'back': nw = -nw
+        tn = to_tangent(nw, Nc, Su, -Sv); tn[..., 2] = np.abs(tn[..., 2]); tn = norm(tn)
+        res[side] = dict(cov=cv, bc=sample(tex['baseColorTexture'], uvs), rm=sample(tex['metallicRoughnessTexture'], uvs), n=tn)
+    f, b = res['front'], res['back']
+    pick = f['cov'][..., None]
+    bc = np.where(pick, f['bc'], b['bc']); rmap = np.where(pick, f['rm'], b['rm']); nmap = np.where(pick, f['n'], b['n'])
+    cov = ndimage.binary_closing(f['cov'] | b['cov'], iterations=2)
+    cov[:int(0.03 * BH)] = True                                             # the pinched corner at the origin
+    bc, rmap, nmap = fill_empty(bc, cov), fill_empty(rmap, cov), fill_empty(nmap, cov)
+    # round the origin the rays pinch and the stipe's dark cut shows: carry the first sound row down
+    j1 = int(0.06 * BH)
+    for arr in (bc, rmap, nmap): arr[:j1] = arr[j1]
+    def down(arr): return arr.reshape(TH, SS, TW, SS, -1).mean((1, 3))
+    alpha = down(cov.astype(np.float32)[..., None])[..., 0]
+    bc, rmap, nmap = down(bc), down(rmap), norm(down(nmap))
+    # the modelled ribs: pale lines that sweep across u as they run out. Found in a band across the
+    # middle of the blade, then each followed row by row in and out.
+    lum = bc.mean(2)
+    hp = lum - ndimage.gaussian_filter1d(lum, TW / 40, axis=1)
+    hp = ndimage.gaussian_filter(hp, (TH / 100, 1.0))
+    j0 = int(0.55 * TH); row = hp[j0]; ok_ = alpha[j0] > 0.5
+    pk = [i for i in range(3, TW - 3) if ok_[i] and row[i] == row[i - 3:i + 4].max() and row[i] > 0.3 * row[ok_].std()]
+    starts = []
+    for i in pk:
+        if not starts or i - starts[-1] > TW / 70: starts.append(i)
+        elif row[i] > row[starts[-1]]: starts[-1] = i
+    rv = np.linspace(0.05, 0.98, 32); rows_ = np.clip((rv * TH).astype(int), 0, TH - 1)
+    tracks = []
+    for i0 in starts:
+        pos = {j0: float(i0)}
+        for step in (1, -1):
+            x_ = float(i0)
+            for j in range(j0 + step, (TH if step > 0 else -1), step):
+                lo_, hi_ = int(max(0, x_ - 3)), int(min(TW, x_ + 4))
+                w_ = np.maximum(hp[j, lo_:hi_] - hp[j, lo_:hi_].min(), 0) + 1e-6
+                x_ = float((np.arange(lo_, hi_) * w_).sum() / w_.sum()) if alpha[j, int(x_)] > 0.5 else x_
+                pos[j] = x_
+        tracks.append([round((pos[int(j)] + 0.5) / TW, 4) for j in rows_])
+    tracks = np.sort(ndimage.gaussian_filter1d(np.array(tracks), 1.5, axis=1, mode='nearest'), axis=0).round(4)
+    # keep them ordered and apart (two tracks that merged: drop one)
+    keep = [0]
+    for k_ in range(1, len(tracks)):
+        if np.min(tracks[k_] - tracks[keep[-1]]) > 0.6 / TW * 8: keep.append(k_)
+    ribs = {'v': [round(float(x_), 4) for x_ in rv], 'u': tracks[keep].tolist()}
+    to8 = lambda arr: (np.clip(arr, 0, 1) * 255 + 0.5).astype(np.uint8)
+    rgba = np.concatenate([np.clip(bc, 0, 1), alpha[..., None]], 2)
+    orm = np.stack([np.ones_like(rmap[..., 0]), rmap[..., 1], np.zeros_like(rmap[..., 0])], 2)
+    g = GLBWriter()
+    tb = g.image(enc_png(to8(rgba)), 'image/png', 'fan_basecolor_alpha')
+    tnn = g.image(enc_png(to8(nmap * 0.5 + 0.5)), 'image/png', 'fan_normal')
+    tr = g.image(enc_jpg(to8(orm), 94), 'image/jpeg', 'fan_orm')
+    mat = g.material({'name': 'fan', 'alphaMode': 'MASK', 'alphaCutoff': 0.5, 'doubleSided': True,
+                      'pbrMetallicRoughness': {'baseColorTexture': {'index': tb}, 'metallicRoughnessTexture': {'index': tr},
+                                               'metallicFactor': 1.0, 'roughnessFactor': 1.0}, 'normalTexture': {'index': tnn}})
+    tris = []
+    for lod, (Cn, Rn) in enumerate(grid):
+        GU, GV = np.meshgrid(np.linspace(0, 1, Cn + 1), np.linspace(0, 1, Rn + 1))
+        Pg = surf(GU, GV) - O
+        Su_ = surf(GU + 1e-3, GV) - surf(GU - 1e-3, GV); Sv_ = surf(GU, np.clip(GV + 1e-3, 0, 1)) - surf(GU, np.clip(GV - 1e-3, 0, 1))
+        Sv_[0] = surf(GU[0], np.full(Cn + 1, 2e-3)) - surf(GU[0], np.zeros(Cn + 1))
+        Ng = norm(np.cross(Su_, Sv_)); Ng[0] = nrm
+        Tg = np.concatenate([norm(Su_ + 1e-12), np.ones(Su_.shape[:2] + (1,))], 2)
+        bt = np.cross(Ng, Tg[..., :3]); Tg[..., 3] = np.where((bt * -Sv_).sum(-1) >= 0, 1.0, -1.0)
+        idx = []
+        for j in range(Rn):
+            for i in range(Cn):
+                a_ = j * (Cn + 1) + i; b_ = a_ + 1; c2 = a_ + Cn + 1; d_ = c2 + 1
+                idx += [a_, c2, b_, b_, c2, d_]
+        I2 = np.array(idx).reshape(-1, 3)
+        Pf = Pg.reshape(-1, 3); p0 = Pf[I2[:, 0]]; fn = np.cross(Pf[I2[:, 1]] - p0, Pf[I2[:, 2]] - p0)
+        if (fn * Ng.reshape(-1, 3)[I2[:, 0]]).sum() < 0: I2 = I2[:, [0, 2, 1]]
+        g.mesh(f'fan_LOD{lod}', Pf, Ng.reshape(-1, 3), np.stack([GU, GV], 2).reshape(-1, 2), I2, mat, T=Tg.reshape(-1, 4))
+        tris.append(len(I2))
+    us = np.linspace(0, 1, 65)
+    HU, HV = np.meshgrid(np.linspace(0, 1, HC[0]), np.linspace(0, 1, HC[1]))
+    g.write(out, extras={
+        'kind': 'vesper-fan', 'source_tris': int(len(I)), 'lod_tris': tris, 'height': H,
+        'origin': [round(float(x_), 5) for x_ in O], 'e1': e1.round(5).tolist(), 'e2': e2.round(5).tolist(), 'n': nrm.round(5).tolist(),
+        'amin': round(float(amin), 5), 'amax': round(float(amax), 5),
+        'rib_len': [round(float(x_), 5) for x_ in rib_len(amin + us * (amax - amin))],
+        'h': {'cols': HC[0], 'rows': HC[1], 'v': [round(float(x_), 5) for x_ in hmid(HU, HV).ravel()]},
+        'ribs': ribs,              # each rib's u at the listed v, in order across
+        'uv': 'u across the fan (angle amin -> amax, about e2 toward e1), v out along a rib (0 at the origin, 1 at its tip)',
+        'mesh': 'fan_LOD*: the open fan as modelled, origin at the stipe top'})
+    print(f'fan: {len(I)} tris -> LOD0 {tris[0]}, LOD1 {tris[1]}; origin {np.round(O, 3)}; angles {amin:.2f}..{amax:.2f}; '
+          f'{len(ribs["u"])} ribs; texture {TW}x{TH}; {out.stat().st_size / 1e6:.2f} MB')
+
+
 # what each plant is made of, and how its parts are baked
 PLANTS = {
     # 风梳木: the trunk (measured for the generated one) and a hanging strip
@@ -828,6 +985,8 @@ PLANTS = {
     # 盐窗囊: one pod, instanced by the generator (the taproot, crust and shed leaves stay generated)
     'saltWindow': {'pod': {}},
     # 霜绒毯: one spoon leaf (instanced in the rosettes) and a stolon segment (the texture of the generated runners)
+    # 潮扇: the fan, which the generator folds (the holdfast and the stipe stay generated)
+    'tidalVane': {'fan': {}},
     'frostWeave': {'leaf': {'curve': 'plane', 'base_end': '-x', 'TW': 512, 'TH': 1024, 'rows': (10, 4), 'cols': (6, 3)}, 'stem': {}},
 }
 
@@ -836,7 +995,7 @@ if __name__ == '__main__':
     ap = argparse.ArgumentParser()
     ap.add_argument('id')
     ap.add_argument('--out', default=None)
-    ap.add_argument('--only', choices=['leaf', 'trunk', 'shape', 'pod', 'stem'], default=None)
+    ap.add_argument('--only', choices=['leaf', 'trunk', 'shape', 'pod', 'stem', 'fan'], default=None)
     a = ap.parse_args()
     src = ROOT / 'design/vesper/flora-src' / a.id
     out = pathlib.Path(a.out) if a.out else ROOT / 'design/vesper/flora' / a.id
@@ -847,3 +1006,4 @@ if __name__ == '__main__':
     if 'trunk' in plan and a.only in (None, 'shape'): bake_shape(src / 'trunk.glb', out)
     if 'pod' in plan and a.only in (None, 'pod'): bake_pod(src / 'pod.glb', out / 'pod.glb', **plan['pod'])
     if 'stem' in plan and a.only in (None, 'stem'): bake_stem(src / 'stem.glb', out / 'stem.glb', **plan['stem'])
+    if 'fan' in plan and a.only in (None, 'fan'): bake_fan(src / 'fan.glb', out / 'fan.glb', **plan['fan'])
