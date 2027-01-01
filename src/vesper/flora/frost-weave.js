@@ -18,6 +18,12 @@ export function make(opts = {}) {
   const { lod, dew, hairs } = config, seed = config.seed >>> 0, r = rng(seed), melt = clip(config.melt);
   const spread = clip(config.spread, 12, 60);
   const stems = mesh('Stolons', 1), roots = mesh('Rootlets', 2), drops = mesh('Dew', 3), leaves = mesh('Rosettes', 1), fuzz = mesh('Hairs', 0);
+  // the hand-made parts (design/vesper/flora/frostWeave/): a spoon leaf placed in the rosettes, and a
+  // stolon segment whose texture wraps the runners, its node ring on every node
+  const leafM = config.parts && config.parts.leaf && config.parts.leaf.axes ? config.parts.leaf : null;
+  const stemM = config.parts && config.parts.stem && config.parts.stem.kind === 'vesper-stem' ? config.parts.stem : null;
+  const inst = [];
+  if (stemM) stems.part = 'stem';
   fuzz.tex = 2;    // the leaves keep the bark layer: felted, dark
 
   // ---- the stolon network: a few runners, mostly downhill, branching at nodes
@@ -33,7 +39,11 @@ export function make(opts = {}) {
       nodes.push({ p, a, tip: i === n, depth });
       if (depth < 2 && i < n && g() < (depth ? 0.25 : 0.42)) run(p, a + (g() < 0.5 ? -1 : 1) * g(0.6, 1.2), length * g(0.35, 0.6), depth + 1, g);
     }
-    twig(stems, pts, 0, lod ? 3 : 5, STEM, (t) => (depth ? 0.13 : 0.18) * (1 - 0.35 * t), (t) => lerp3(STEM, WINE, 0.4 * melt * t));
+    const s0 = stems.p.length / 3, sides = lod ? 3 : 5;
+    twig(stems, pts, 0, sides, STEM, (t) => (depth ? 0.13 : 0.18) * (1 - 0.35 * t),
+      stemM ? (t) => lerp3([1, 1, 1], [1.1, 0.85, 0.92], 0.4 * melt * t) : (t) => lerp3(STEM, WINE, 0.4 * melt * t));
+    // one texture repeat per node step, the modelled ring at the node
+    if (stemM) for (let k = s0; k < stems.p.length / 3; k++) stems.uv[2 * k + 1] = Math.floor((k - s0) / (sides + 1)) + stemM.ring;
   }
   nodes.push({ p: [0, 0, 0], a: 0, tip: false, depth: 0 });
   for (let k = 0; k < runners; k++) {
@@ -55,6 +65,15 @@ export function make(opts = {}) {
         const curlTip = old * 0.5 * len * smooth(0.6, 1, v);
         return add(add(add(base, mul(up, len * v - curlTip * 0.4)), mul(sideDir, across)), [0, cup * (u * 2 - 1) ** 2 * w + curlTip * 0.6, 0]);
       };
+      if (leafM) {
+        // the modelled leaf: base on the node, along the rosette's direction, width and length from the
+        // generator, the face that is up in the model facing up (cupped like the generated one)
+        const A = leafM.axes.along, Wm = leafM.axes.across, Nm = leafM.axes.normal, Lm = leafM.length, Wd = Math.max(...leafM.width) * Lm;
+        const nUp = unit(cross(sideDir, up)), sa = len / Lm, sw = wid / Wd, sn = 0.5 * (sa + sw) * (1 + 0.6 * old);
+        const col = (jj) => [0, 1, 2].map((r) => sideDir[r] * sw * Wm[jj] + up[r] * sa * A[jj] + nUp[r] * sn * Nm[jj]);
+        const c0 = col(0), c1 = col(1), c2 = col(2);
+        inst.push({ part: 'leaf', m: [...c0, 0, ...c1, 0, ...c2, 0, ...base, 1], c: g(0.85, 1.1), o: old });
+      }
       sheet(leaves, lod ? 2 : 4, lod ? 3 : 6, (u, v) => {
         const rim = pow(abs(u * 2 - 1), 6), vein = pow(1 - abs(u * 2 - 1), 10) * smooth(0, 0.7, 1 - v);
         let c = lerp3(LEAF, WINE, melt * (0.35 + 0.65 * vein) * (1 - old));
@@ -62,7 +81,7 @@ export function make(opts = {}) {
         c = lerp3(c, SILVER, rim * 0.22 + old * 0.1);
         return { p: leaf(u, v), c };
       }, 0.04);
-      if (hairs && !lod) for (let h = 0; h < 6; h++) {
+      if (hairs && !lod && !leafM) for (let h = 0; h < 6; h++) {
         // a hair stands out from the rim, a thin silver blade
         const v = 0.25 + 0.7 * h / 5, u = h % 2, p = leaf(u, v), q = leaf(u === 0 ? 0.25 : 0.75, v);
         const out = unit(sub(p, q)), hl = g(0.06, 0.11) * size, n = unit(cross(out, Y)), tip = add(at(p, out, hl), [0, hl * 0.4, 0]);
@@ -82,7 +101,14 @@ export function make(opts = {}) {
       twig(roots, pts, 0.035, 3, mul(STEM, 0.8));
     }
   });
-  return finish([leaves, fuzz, stems, roots, drops], clip(config.height, 1.5, 3.5), { N: nodes.length, config });
+  const res = finish([leaves, fuzz, stems, roots, drops], clip(config.height, 1.5, 3.5), { N: nodes.length, config });
+  if (leafM) {
+    // the generated leaves set the plant's size; the modelled ones are drawn in their place
+    res.M = res.M.filter((m) => m !== leaves); res.tri -= leaves.idx.length / 3;
+    const k = res.scale;
+    res.inst = inst.map((it) => ({ ...it, m: it.m.map((x, i) => (i % 4 === 3 ? x : x * k)) }));
+  }
+  return res;
 }
 
 export const species = {
@@ -90,6 +116,8 @@ export const species = {
   defaults: { seed: 808, melt: 0.7, spread: 34, height: 2.5, hairs: true, dew: true, lod: 0 },
   seeds: [808, 12, 5550, 640, 99, 3003],
   view: { yaw: 0.35, pitch: 0.85 },
+  // the hand-made leaf and stolon (tools/vesper/bake-flora-asset.py frostWeave); the network is generated
+  parts: { dir: 'design/vesper/flora/frostWeave/', files: { leaf: 'leaf.glb', stem: 'stem.glb' } },
   params: [
     { key: 'melt', zh: '融水', min: 0, max: 1, step: 0.05, note: '干坡 · 灰白卷曲 / 融水 · 酒红' },
     { key: 'spread', zh: '匍匐范围 (cm)', min: 12, max: 60 },

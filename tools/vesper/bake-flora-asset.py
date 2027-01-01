@@ -131,6 +131,16 @@ def leaf_frame(P, width_axis, I=None, curve='principal'):
     """Centre curve of a ribbon: a principal curve (or, for coiled blades, the skeleton of the
     silhouette) in the plane across `width_axis`, then a twist and centre per station from the
     cross-sections. Returns a function frame(s) and the arc length."""
+    if curve == 'plane':
+        # a broad, cupped leaf (霜绒毯's spoon): straight along its long axis in its best-fit plane;
+        # the cup is left to the camber fitted across each station
+        c3 = P.mean(0); A = np.linalg.svd(P - c3, full_matrices=False)[2]
+        T3, W3 = A[0], A[1]; D3 = np.cross(T3, W3)
+        sp = (P - c3) @ T3; s0 = sp.min(); Lp = float(np.ptp(sp))
+        def frame_p(sq):
+            sq = np.atleast_1d(np.asarray(sq, np.float64)); n = len(sq)
+            return c3 + np.outer(sq + s0, T3), np.tile(T3, (n, 1)), np.tile(W3, (n, 1)), np.tile(D3, (n, 1))
+        return frame_p, Lp, sp - s0
     wa = np.zeros(3); wa['xyz'.index(width_axis)] = 1
     e1 = np.cross(wa, [0, 1, 0] if width_axis != 'y' else [1, 0, 0]); e1 = norm(e1); e2 = np.cross(wa, e1)
     Q = np.stack([P @ e1, P @ e2], 1)                      # the blade seen down its width
@@ -343,9 +353,16 @@ def bake_leaf(src, out, width_axis='z', TW=256, TH=2048, SS=2, rows=(20, 8), col
     # the outline's width along the blade (fractions of its length), for generators that bend the card themselves
     prof = np.linspace(0, L, 33)
     width = (np.interp(prof, sd, whi) - np.interp(prof, sd, wlo)) / L
+    # and its axes, for generators that place it as it is: base -> tip, across, and the normal of the
+    # face that looks up in the model (cross(across, along) = normal)
+    along = norm(surf(np.array([0.5]), np.array([1.0]))[0] - base)
+    across = surf(np.array([1.0]), np.array([0.5]))[0] - surf(np.array([0.0]), np.array([0.5]))[0]
+    across = norm(across - along * (across @ along)); nrm_up = np.cross(across, along)
+    if nrm_up[1] < 0: across, nrm_up = -across, -nrm_up
     g.write(out, extras={'kind': 'vesper-leaf', 'length': float(L), 'source_tris': int(len(I)), 'lod0_tris': int(tris),
                          'width': [round(float(x), 5) for x in width],
-                         'base': 'origin (the upper end, where the blade hangs from)', 'v': 'base -> tip'})
+                         'axes': {'along': along.round(5).tolist(), 'across': across.round(5).tolist(), 'normal': nrm_up.round(5).tolist()},
+                         'base': 'origin (the stalk end of the blade)', 'v': 'base -> tip'})
     print(f'leaf: {len(I)} tris -> LOD0 {rows[0] * cols[0] * 2}, LOD1 {rows[1] * cols[1] * 2}; length {L:.3f}; texture {TW}x{TH}; {out.stat().st_size / 1e6:.2f} MB')
 
 
@@ -735,6 +752,73 @@ def bake_pod(src, out, TW=1024, TH=512, SS=2, grid=((48, 32), (18, 12))):
     print(f'pod: {len(I)} tris -> LOD0 {tris[0]}, LOD1 {tris[1]}; window {np.round(wdir, 2)} at {wy:.2f}; texture {TW}x{TH}; {out.stat().st_size / 1e6:.2f} MB')
 
 
+# ----------------------------------------------------------------------------- stem
+def bake_stem(src, out, TW=256, TH=512, SS=2, fade=0.15):
+    """A straight stem segment (霜绒毯's stolon, with its node ring) -> a texture for the generator's tubes:
+    u once round, v along, tiling along v. Unwrapped about the segment's long axis; the outermost
+    surface wins; the cut ends are left out and the ends cross-faded so the repeats join."""
+    m = load_mesh(src); P, Nv, UV, I = m['P'], m['N'], m['UV'], m['I']
+    c = P.mean(0); ax = np.linalg.svd(P - c, full_matrices=False)[2][0]
+    if ax[np.argmax(np.abs(ax))] < 0: ax = -ax
+    e = norm(np.cross(ax, [0, 0, 1]) if abs(ax[2]) < 0.9 else np.cross(ax, [0, 1, 0])); V = np.cross(ax, e)
+    q = P - c; a = q @ ax; qp = q - np.outer(a, ax); r = np.linalg.norm(qp, axis=1)
+    ang = np.arctan2(qp @ V, qp @ e)
+    a0, a1 = a.min() + 0.06 * np.ptp(a), a.max() - 0.06 * np.ptp(a)     # leave out the cut faces
+    u = (ang + np.pi) / (2 * np.pi); v = (a - a0) / (a1 - a0)
+    BW, BH = TW * SS, TH * SS
+    tu = u[I].copy(); cross_ = tu.max(1) - tu.min(1) > 0.5
+    tu[cross_] = np.where(tu[cross_] < 0.5, tu[cross_] + 1, tu[cross_])
+    xy = np.stack([tu * BW, v[I] * BH], 2); xy = np.concatenate([xy, xy[cross_] - [BW, 0]])
+    attrs = np.concatenate([UV, Nv, r[:, None]], 1)[I]; attrs = np.concatenate([attrs, attrs[cross_]])
+    depth = r[I]; depth = np.concatenate([depth, depth[cross_]])
+    buf, tid, cov = raster(xy, attrs, depth, BW, BH, True)
+    uvs = fill_empty(buf[..., :2], cov); nrm = norm(fill_empty(buf[..., 2:5], cov)); R = fill_empty(buf[..., 5], cov)
+    src_tri = np.concatenate([np.arange(len(I)), np.nonzero(cross_)[0]])
+    t = src_tri[np.clip(fill_empty(tid[..., None], cov)[..., 0], 0, None)]
+    dPdu, dPdb = tri_frames(P, UV, I)
+    tex = {k: np.asarray(tex_image(m, k).convert('RGB'), np.float32) / 255 for k in ('baseColorTexture', 'normal', 'metallicRoughnessTexture')}
+    nw = from_tangent(sample(tex['normal'], uvs) * 2 - 1, nrm, dPdu[t], dPdb[t])
+    # the low surface: a plain cylinder; the ring and the bumps go to the normal map
+    gu = (np.arange(BW) + 0.5) / BW; th = gu * 2 * np.pi - np.pi
+    radial = np.cos(th)[:, None] * e + np.sin(th)[:, None] * V; tang = -np.sin(th)[:, None] * e + np.cos(th)[:, None] * V
+    Nc = np.broadcast_to(radial, (BH, BW, 3)); Su = np.broadcast_to(tang, (BH, BW, 3)); Sv = np.broadcast_to(ax, (BH, BW, 3))
+    tn = to_tangent(nw, Nc, Su, -Sv); tn[..., 2] = np.abs(tn[..., 2]); tn = norm(tn)
+    bc = sample(tex['baseColorTexture'], uvs); rm = sample(tex['metallicRoughnessTexture'], uvs)
+    # tile along v: the last `fade` of the length blends into the first, then is dropped
+    def tile(img):
+        k = int(BH * fade); w = np.linspace(0, 1, k)[:, None, None] if img.ndim == 3 else np.linspace(0, 1, k)[:, None]
+        head = img[:k] * w + img[-k:] * (1 - w)
+        return np.concatenate([head, img[k:-k]], 0)
+    bc, rm, tn, Rt = tile(bc), tile(rm), norm(tile(tn)), tile(R)
+    H2 = bc.shape[0] // SS * SS
+    def down(a): a = a[:H2]; return a.reshape(H2 // SS, SS, TW, SS, -1).mean((1, 3))
+    bc, rm, tn = down(bc), down(rm), norm(down(tn)); Rt = down(Rt[..., None])[..., 0]
+    prof = Rt.mean(1); R0 = float(np.median(prof)); ring = float((np.argmax(prof) + 0.5) / len(prof))
+    seg_len = float((a1 - a0) * (1 - fade))                              # the length one repeat covers
+    to8 = lambda x: (np.clip(x, 0, 1) * 255 + 0.5).astype(np.uint8)
+    orm = np.stack([np.ones_like(rm[..., 0]), rm[..., 1], np.zeros_like(rm[..., 0])], 2)
+    g = GLBWriter()
+    tb = g.image(enc_jpg(to8(bc), 92), 'image/jpeg', 'stem_basecolor')
+    tnn = g.image(enc_png(to8(tn * 0.5 + 0.5)), 'image/png', 'stem_normal')
+    tr = g.image(enc_jpg(to8(orm), 92), 'image/jpeg', 'stem_orm')
+    mat = g.material({'name': 'stem', 'pbrMetallicRoughness': {'baseColorTexture': {'index': tb}, 'metallicRoughnessTexture': {'index': tr},
+                                                               'metallicFactor': 0.0, 'roughnessFactor': 1.0}, 'normalTexture': {'index': tnn}})
+    # a preview mesh: the segment as a plain cylinder carrying the texture once
+    n, k = 12, 8; Pp, Np, Tp, Ip = [], [], [], []
+    for j in range(k + 1):
+        for i in range(n + 1):
+            th_ = i / n * 2 * np.pi - np.pi; rd = np.cos(th_) * e + np.sin(th_) * V
+            Pp.append(ax * (j / k - 0.5) * seg_len + rd * R0); Np.append(rd); Tp.append([i / n, j / k])
+            if i < n and j < k: a_ = j * (n + 1) + i; Ip += [[a_, a_ + n + 1, a_ + 1], [a_ + 1, a_ + n + 1, a_ + n + 2]]
+    Pp, Np, Tp, Ip = map(np.array, (Pp, Np, Tp, Ip))
+    p0 = Pp[Ip[:, 0]]; fn = np.cross(Pp[Ip[:, 1]] - p0, Pp[Ip[:, 2]] - p0)
+    if (fn * Np[Ip[:, 0]]).sum() < 0: Ip = Ip[:, [0, 2, 1]]
+    g.mesh('stem_LOD0', Pp, Np, Tp, Ip, mat)
+    g.write(out, extras={'kind': 'vesper-stem', 'radius': R0, 'length': seg_len, 'ring': round(ring, 4),
+                         'u': 'once round (right-handed about the axis)', 'v': 'along, tiling; one repeat = length'})
+    print(f'stem: {len(I)} tris -> {TW}x{bc.shape[0]} tiling texture; radius {R0:.4f}, repeat {seg_len:.3f}, ring at v {ring:.2f}; {out.stat().st_size / 1e6:.2f} MB')
+
+
 # what each plant is made of, and how its parts are baked
 PLANTS = {
     # 风梳木: the trunk (measured for the generated one) and a hanging strip
@@ -743,6 +827,8 @@ PLANTS = {
     'copperCoil': {'leaf': {'width_axis': 'z', 'curve': 'skeleton', 'base_end': '-x', 'face': 'back', 'TW': 256, 'TH': 2048, 'rows': (24, 10), 'cols': (4, 2)}},
     # 盐窗囊: one pod, instanced by the generator (the taproot, crust and shed leaves stay generated)
     'saltWindow': {'pod': {}},
+    # 霜绒毯: one spoon leaf (instanced in the rosettes) and a stolon segment (the texture of the generated runners)
+    'frostWeave': {'leaf': {'curve': 'plane', 'base_end': '-x', 'TW': 512, 'TH': 1024, 'rows': (10, 4), 'cols': (6, 3)}, 'stem': {}},
 }
 
 
@@ -750,7 +836,7 @@ if __name__ == '__main__':
     ap = argparse.ArgumentParser()
     ap.add_argument('id')
     ap.add_argument('--out', default=None)
-    ap.add_argument('--only', choices=['leaf', 'trunk', 'shape', 'pod'], default=None)
+    ap.add_argument('--only', choices=['leaf', 'trunk', 'shape', 'pod', 'stem'], default=None)
     a = ap.parse_args()
     src = ROOT / 'design/vesper/flora-src' / a.id
     out = pathlib.Path(a.out) if a.out else ROOT / 'design/vesper/flora' / a.id
@@ -760,3 +846,4 @@ if __name__ == '__main__':
     if 'trunk' in plan and a.only in (None, 'trunk'): bake_trunk(src / 'trunk.glb', out / 'trunk.glb', out / 'attach.json')
     if 'trunk' in plan and a.only in (None, 'shape'): bake_shape(src / 'trunk.glb', out)
     if 'pod' in plan and a.only in (None, 'pod'): bake_pod(src / 'pod.glb', out / 'pod.glb', **plan['pod'])
+    if 'stem' in plan and a.only in (None, 'stem'): bake_stem(src / 'stem.glb', out / 'stem.glb', **plan['stem'])

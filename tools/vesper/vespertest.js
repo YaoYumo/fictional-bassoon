@@ -382,7 +382,7 @@ if (fs.existsSync(ccLeaf) && fs.existsSync(swPod)) {
     const plain = makePlant('saltWindow', {}), p = makePlant('saltWindow', { parts: { pod } });
     assert.equal(p.inst.length, p.N);
     assert.ok(!p.M.some((m) => m.name === 'Pods') && p.M.some((m) => m.name === 'Taproot'), 'pods instanced, taproot generated');
-    assert.deepEqual(p.bounds, plain.bounds, 'the plant keeps its size');
+    assert.equal(p.scale, plain.scale, 'the plant keeps its size'); assert.ok(Math.abs(p.bounds[4] - plain.bounds[4]) < 1e-9);
     for (const it of p.inst) {
       assert.equal(it.m.length, 16); for (const v of it.m) assert.ok(Number.isFinite(v));
       const up = [it.m[4], it.m[5], it.m[6]], len = Math.hypot(...up) * pod.length;
@@ -391,5 +391,35 @@ if (fs.existsSync(ccLeaf) && fs.existsSync(swPod)) {
     }
   });
 } else console.log('  -- hand-made parts not in this checkout, skipped');
+
+const fwLeaf = new URL('../../design/vesper/flora/frostWeave/leaf.glb', import.meta.url);
+const fwStem = new URL('../../design/vesper/flora/frostWeave/stem.glb', import.meta.url);
+if (fs.existsSync(fwLeaf) && fs.existsSync(fwStem)) {
+  ok('霜绒毯 with the hand-made leaf and stolon: a modelled leaf in every rosette place, textured runners', () => {
+    const leaf = glbExtras(fwLeaf), stem = glbExtras(fwStem);
+    assert.equal(leaf.kind, 'vesper-leaf'); assert.equal(stem.kind, 'vesper-stem'); assert.ok(leaf.axes && stem.length > 0);
+    const plain = makePlant('frostWeave', {}), parts = { leaf, stem }, p = makePlant('frostWeave', { parts });
+    assert.deepEqual(makePlant('frostWeave', { parts }), p, 'repeatable');
+    for (let k = 0; k < 6; k++) assert.ok(Math.abs(p.bounds[k] - plain.bounds[k]) < 0.1 * Math.abs(plain.bounds[k]) + 0.001, `about the same mat: ${p.bounds} vs ${plain.bounds}`);
+    assert.ok(!p.M.some((m) => m.name === 'Rosettes' || m.name === 'Hairs'), 'no generated leaves or hair blades');
+    const st = p.M.find((m) => m.name === 'Stolons');
+    assert.equal(st.part, 'stem'); assert.ok(p.M.some((m) => m.name === 'Rootlets'));
+    assert.ok(Math.max(...st.uv.filter((_, i) => i % 2)) > 3, 'the stolon texture repeats along the runners');
+    assert.ok(p.inst.length > 100 && p.inst.every((it) => it.part === 'leaf'));
+    const H = p.bounds[4];
+    for (const it of p.inst) {
+      for (const v of it.m) assert.ok(Number.isFinite(v));
+      assert.ok(it.o >= 0 && it.o <= 1);
+      const det = it.m[0] * (it.m[5] * it.m[10] - it.m[6] * it.m[9]) - it.m[4] * (it.m[1] * it.m[10] - it.m[2] * it.m[9]) + it.m[8] * (it.m[1] * it.m[6] - it.m[2] * it.m[5]);
+      assert.ok(det > 0, 'not mirrored');
+      const tip = [0, 1, 2].map((r) => it.m[12 + r] + leaf.length * (it.m[r] * leaf.axes.along[0] + it.m[4 + r] * leaf.axes.along[1] + it.m[8 + r] * leaf.axes.along[2]));
+      assert.ok(tip[1] > it.m[13] && tip[1] < 1.5 * H, 'leaves rise from the node');
+    }
+    // a dry slope: old leaves
+    const dry = makePlant('frostWeave', { parts, melt: 0.1 });
+    const mean = (q) => q.inst.reduce((s, it) => s + it.o, 0) / q.inst.length;
+    assert.ok(mean(dry) > mean(p) + 0.3, 'dry leaves are old');
+  });
+}
 
 console.log(`vespertest: ${passed} passed`);

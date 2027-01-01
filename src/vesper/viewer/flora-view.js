@@ -8,7 +8,7 @@ import { buildAssetPlant, loadParts } from './asset-plant.js';
 
 const SOURCE = 'design/vesper/source/';
 // what each grows on, sRGB
-const GROUND = { copperCoil: '#5a2c1c', windHarp: '#4a3a2c', tidalVane: '#202326', frostWeave: '#4b4448', saltWindow: '#b9b2a6' };
+const GROUND = { copperCoil: '#5a2c1c', windHarp: '#4a3a2c', tidalVane: '#202326', frostWeave: '#4b4448', saltWindow: '#6e6254' };
 
 export class FloraView {
   constructor(renderer) {
@@ -115,11 +115,19 @@ export class FloraView {
       const byPart = new Map();
       for (const it of data.inst) { if (!byPart.has(it.part)) byPart.set(it.part, []); byPart.get(it.part).push(it); }
       for (const [name, list] of byPart) {
-        const src = parts.lods[name][lod], inst = new THREE.InstancedMesh(src.geometry, parts.mats[name], list.length);
+        const src = parts.lods[name][lod];
+        let geo = src.geometry;
+        if (list.some((it) => it.o !== undefined)) {
+          // per-instance age (霜绒毯's dry leaves): an instanced attribute on a shallow copy of the geometry
+          geo = src.geometry.clone();
+          geo.setAttribute('aOld', new THREE.InstancedBufferAttribute(Float32Array.from(list, (it) => it.o ?? 0), 1));
+        }
+        const inst = new THREE.InstancedMesh(geo, parts.instMats[name] || parts.mats[name], list.length);
+        if (geo !== src.geometry) inst.userData.ownGeometry = true;
         const M = new THREE.Matrix4(), c = new THREE.Color();
         list.forEach((it, i) => { inst.setMatrixAt(i, M.fromArray(it.m)); inst.setColorAt(i, c.setScalar(it.c ?? 1)); });
         inst.instanceMatrix.needsUpdate = true; if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
-        inst.computeBoundingSphere(); inst.castShadow = inst.receiveShadow = true; inst.name = name; inst.userData.keep = true;
+        inst.computeBoundingSphere(); inst.castShadow = inst.receiveShadow = true; inst.name = name; inst.userData.keep = !inst.userData.ownGeometry;
         this.root.add(inst);
         data.tri += list.length * (src.geometry.index ? src.geometry.index.count : src.geometry.attributes.position.count) / 3;
       }

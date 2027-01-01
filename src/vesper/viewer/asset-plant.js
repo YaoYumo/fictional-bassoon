@@ -69,26 +69,38 @@ export function loadParts(species) {
   const { dir, files } = species.parts;
   if (!partCache.has(dir)) {
     partCache.set(dir, (async () => {
-      const out = { info: {}, lods: {}, mats: {} };
+      const out = { info: {}, lods: {}, mats: {}, instMats: {} };
       await Promise.all(Object.entries(files).map(async ([name, file]) => {
         const gltf = await loader.loadAsync(dir + file);
         const lods = [0, 1].map((k) => { let m = null; gltf.scene.traverse((o) => { if (o.isMesh && o.name === `${name}_LOD${k}`) m = o; }); return m; });
         if (!lods[0]) throw new Error(`${dir}${file}: ${name}_LOD0 missing`);
-        out.info[name] = gltf.parser.json.scenes?.[0]?.extras ?? {};
+        const info = out.info[name] = gltf.parser.json.scenes?.[0]?.extras ?? {};
         out.lods[name] = lods.map((m) => m || lods[0]);
         const src = lods[0].material;
         for (const t of [src.map, src.normalMap, src.roughnessMap]) if (t) t.anisotropy = 8;
-        if (out.info[name].kind === 'vesper-leaf') {
-          // a card the generator bends itself: its own normals, no tangents (derivative tangents flip green)
+        if (info.kind === 'vesper-leaf') {
+          // (a) a card the generator bends itself (铜卷叶): its own normals and colours, no tangents
+          // (derivative tangents flip green)
           const mat = src.clone();
           mat.alphaTest = 0.5; mat.transparent = false; mat.side = THREE.DoubleSide; mat.vertexColors = true;
           mat.normalScale = new THREE.Vector2(1, -1);
-          translucent(mat, 0.4, LEAF_TINT[species.id]);
+          if (LEAF_TINT[species.id]) translucent(mat, 0.4, LEAF_TINT[species.id]);
+          out.mats[name] = mat;
+          // (b) the card itself, instanced (霜绒毯): baked tangents; dry leaves grey and curl (per instance)
+          const im = src.clone();
+          im.alphaTest = 0.5; im.transparent = false; im.side = THREE.DoubleSide;
+          drying(im);
+          out.instMats[name] = im;
+        } else if (info.kind === 'vesper-stem') {
+          // a tiling texture for the generator's tubes
+          const mat = src.clone();
+          for (const t of [mat.map, mat.normalMap, mat.roughnessMap]) if (t) { t.wrapS = t.wrapT = THREE.RepeatWrapping; t.needsUpdate = true; }
+          mat.vertexColors = true; mat.normalScale = new THREE.Vector2(1, -1);
           out.mats[name] = mat;
         } else {
           // 盐窗囊's outer leaves are pale (the atlas): lift the photographed albedo a little
-          if (out.info[name].kind === 'vesper-pod') src.color.setScalar(1.25);
-          out.mats[name] = src;
+          if (info.kind === 'vesper-pod') { src.color.setScalar(1.25); amberWindow(src); }
+          out.mats[name] = out.instMats[name] = src;
         }
       }));
       return out;
@@ -96,6 +108,49 @@ export function loadParts(species) {
     partCache.get(dir).catch(() => partCache.delete(dir));
   }
   return partCache.get(dir);
+}
+
+// 霜绒毯: "干坡上的旧叶灰白卷曲". aOld (0..1 per instance) curls the card toward its tip and greys it.
+function drying(mat) {
+  mat.onBeforeCompile = (sh) => {
+    sh.vertexShader = sh.vertexShader
+      .replace('#include <common>', '#include <common>\nattribute float aOld;\nvarying float vOld;')
+      .replace('#include <begin_vertex>', `#include <begin_vertex>
+      vOld = aOld;
+      transformed += objectNormal * aOld * 0.45 * uv.y * uv.y;`);
+    sh.fragmentShader = sh.fragmentShader
+      .replace('#include <common>', '#include <common>\nvarying float vOld;')
+      .replace('#include <map_fragment>', `#include <map_fragment>
+      float lumO = dot(diffuseColor.rgb, vec3(0.3, 0.59, 0.11));
+      diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.30, 0.28, 0.29) * (0.55 + 3.0 * lumO), vOld * 0.85);`);
+  };
+  mat.customProgramCacheKey = () => 'vesper-drying-leaf';
+  mat.needsUpdate = true;
+}
+
+// 盐窗囊's window: "只有顶端的琥珀色薄窗让光线穿进去". The amber texels (found by colour: red with
+// little green or blue, where the pale skin is nearly grey) turn glossy and let light through:
+// the sun from behind, and a glow of the light scattered inside.
+function amberWindow(mat) {
+  mat.onBeforeCompile = (sh) => {
+    sh.fragmentShader = sh.fragmentShader
+      .replace('#include <map_fragment>', `#include <map_fragment>
+      float rW = max(diffuseColor.r, 1e-3);
+      float win = smoothstep(0.55, 0.32, diffuseColor.g / rW) * smoothstep(0.55, 0.3, diffuseColor.b / rW) * smoothstep(0.1, 0.22, diffuseColor.r);
+      diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(1.12, 1.0, 0.92), win);`)
+      .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
+      roughnessFactor = mix(roughnessFactor, 0.22, win);`)
+      .replace('#include <lights_fragment_end>', `#include <lights_fragment_end>
+#if NUM_DIR_LIGHTS > 0
+      for (int i = 0; i < NUM_DIR_LIGHTS; i++) {
+        float through = 0.2 + 0.8 * max(dot(-normal, directionalLights[i].direction), 0.0);
+        reflectedLight.directDiffuse += win * through * directionalLights[i].color * diffuseColor.rgb * vec3(1.0, 0.6, 0.35) * 0.5;
+      }
+#endif
+      totalEmissiveRadiance += win * diffuseColor.rgb * vec3(1.0, 0.55, 0.3) * 0.12;`);
+  };
+  mat.customProgramCacheKey = () => 'vesper-amber-window';
+  mat.needsUpdate = true;
 }
 
 function loadImage(url) {

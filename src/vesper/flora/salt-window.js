@@ -2,7 +2,8 @@
 // "内叶的蜂窝状组织储水，厚实的浅色外叶积盐后逐层脱落。只有顶端的琥珀色薄窗
 // 让光线穿进去。" A cluster of pale, salt-crusted pods along a crack (the
 // crack runs along x), each pod with an amber window near its tip; a taproot
-// down the crack to the wet layer; shed outer leaves lying about. `plump`
+// down the crack to the wet layer; shed outer leaves lying about. (The salt plates either side of
+// the crack are gone: the ground is the terrain's.) `plump`
 // (0 shrivelled .. 1 full) is the seep reading: "饱满的叶囊集中在渗水段".
 // Geometry authored in cm, Y up; see kit.js for the conventions.
 import { C, S, PI, TAU, Y, abs, add, at, clip, cross, dot, finish, fork, lerp3, max, mesh, min, mix, mul, pow, rng, sheet, smooth, sphere, sub, twig, unit } from './kit.js';
@@ -61,14 +62,15 @@ export function make(opts = {}) {
     placed.push({ o, axis, L, Rm, out, face, pl, tint: g(0.9, 1.06) });
   }
   // ---- salt: grains caking the lower half of each pod and the crack lips
-  const grains = lod ? 0 : Math.floor(mix(60, 260, crust)), model = config.parts && config.parts.pod;
+  const model = config.parts && config.parts.pod, grains = lod ? 0 : Math.floor(mix(60, 260, crust) * (model ? 0.35 : 1));
   for (let k = 0; k < grains; k++) {
     const g = fork(seed, 4000 + k), P = placed[Math.floor(g(0, placed.length))];
     if (model) {
-      // the hand-made pod carries its own crust: the loose grains gather in a ring round its foot
-      const phi = g(0, TAU), rr = P.Rm * g(0.55, 1.05), h = g(0, 0.5), s = g(0.14, 0.4) * (1 - 0.4 * h);
+      // the hand-made pod carries its own crust: a few loose grains round its foot, dusty rather than
+      // white, so they do not read as a salt floor under the plant
+      const phi = g(0, TAU), rr = P.Rm * g(0.55, 1.05), h = g(0, 0.5), s = g(0.1, 0.28) * (1 - 0.4 * h);
       const p = [P.o[0] + C(phi) * rr, P.o[1] + 0.15 + h * g(0.2, 1.0), P.o[2] + S(phi) * rr];
-      sphere(salt, p, [s, s * g(0.6, 1.1), s * g(0.7, 1.2)], 5, 3, mul(SALT, g(0.9, 1.04)), 0.45, g(0, TAU));
+      sphere(salt, p, [s, s * g(0.6, 1.1), s * g(0.7, 1.2)], 5, 3, mul(SALT, g(0.55, 0.68)), 0.45, g(0, TAU));
       continue;
     }
     const v = pow(g(), 1.8) * 0.5, phi = g(0, TAU), side = unit(cross(P.axis, [0.3, 0.1, 1])), fwd = unit(cross(side, P.axis));
@@ -76,8 +78,9 @@ export function make(opts = {}) {
     const s = g(0.14, 0.38);
     sphere(salt, p, [s, s * g(0.6, 1.1), s * g(0.7, 1.2)], 5, 3, mul(SALT, g(0.9, 1.04)), 0.45, g(0, TAU));
   }
-  // ---- shed outer leaves: papery half-shells lying about the base
-  if (!lod) for (let k = 0, n = Math.floor(r(1, 4)); k < n; k++) {
+  // ---- shed outer leaves: papery half-shells lying about the base (not with the hand-made pods: a flat
+  // pale sheet beside them reads as a slab of salt)
+  if (!lod && !model) for (let k = 0, n = Math.floor(r(1, 4)); k < n; k++) {
     const g = fork(seed, 7000 + k), a = g(0, TAU), d = g(3.5, 6), L = g(3, 5), w = L * 0.45, yaw = g(0, TAU);
     const o = [C(a) * d, 0.05, S(a) * d], X = [C(yaw), 0, S(yaw)], Z = [-S(yaw), 0, C(yaw)];
     sheet(shed, 4, 6, (u, v) => {
@@ -95,15 +98,6 @@ export function make(opts = {}) {
       for (let j = 1; j <= 4; j++) q.push(add(at(q[j - 1], d2, g(0.3, 0.55)), [g(-0.2, 0.2), -g(0, 0.3), g(-0.2, 0.2)]));
       twig(tap, q, 0.09, 3, ROOT);
     }
-  }
-  // ---- the crust it breaks through: two salt plates either side of the crack
-  if (!lod) for (const sgn of [-1, 1]) {
-    const g = fork(seed, 9500 + sgn);
-    sheet(salt, 10, 6, (u, v) => {
-      const x = (u * 2 - 1) * 9, edge = 0.9 + 0.5 * S(u * 11 + g(0, 6)) + 0.3 * S(u * 29), z = sgn * (edge + v * g(5, 7));
-      const y = -0.15 + 0.25 * (1 - v) * S(u * 7) - 0.1 * v + 0.05 * S(u * 41 + v * 13);
-      return { p: [x, y, z], c: mul(SALT, 0.9 + 0.08 * S(u * 23 + v * 17) - 0.08 * (1 - v)) };
-    }, 0.4);
   }
   const res = finish([pods, salt, shed, tap], clip(config.height, 5, 12), { N: count, config });
   if (model) {
