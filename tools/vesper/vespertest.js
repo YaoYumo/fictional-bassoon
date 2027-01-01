@@ -317,6 +317,29 @@ if (fs.existsSync(attachFile)) {
     assert.notDeepEqual(turned.leaves[0].q, a.leaves[0].q, 'today\'s wind turns the leaves');
     assert.equal(placeLeaves(attach, { seed: 4410, fronds: 40 }).leaves.length, 40);
   });
+  const shapeFile = new URL('../../design/vesper/flora/windHarp/shape.json', import.meta.url);
+  if (fs.existsSync(shapeFile)) {
+    const { makeTrunk, MODEL_SEED } = await import('../../src/vesper/flora/wind-harp-trunk.js');
+    ok('风梳木 generated trunk: the model\'s crown and bend by default, varied by seed and sliders', () => {
+      const shape = JSON.parse(fs.readFileSync(shapeFile, 'utf8'));
+      const box = (t) => { const lo = [1e9, 1e9, 1e9], hi = [-1e9, -1e9, -1e9]; for (const m of t.meshes) for (let i = 0; i < m.p.length; i += 3) for (let k = 0; k < 3; k++) { lo[k] = Math.min(lo[k], m.p[i + k]); hi[k] = Math.max(hi[k], m.p[i + k]); } return { lo, hi }; };
+      const a = makeTrunk(shape, { seed: MODEL_SEED, height: 4 });
+      assert.deepEqual(a, makeTrunk(shape, { seed: MODEL_SEED, height: 4 }), 'same seed, same trunk');
+      assert.equal(a.tips.length, shape.branches.length, 'as many crown branches as the model');
+      const { lo, hi } = box(a);
+      assert.ok(hi[1] > 3.8 && hi[1] < 4.2 && lo[1] > -0.2, `height ${lo[1]}..${hi[1]}`);
+      for (const m of a.meshes) { for (const v of m.p) assert.ok(Number.isFinite(v)); for (const i of m.idx) assert.ok(i < m.p.length / 3); }
+      // the crown leans the way the model's does, and bend scales it
+      const lean = (t) => { const s = t.meshes[0].p, n = s.length / 3, top = (n - 1) * 3; return Math.hypot(s[top] - s[0], s[top + 2] - s[2]); };
+      assert.ok(lean(makeTrunk(shape, { bend: 0 })) < 0.5 * lean(a), 'bend 0 straightens the trunk');
+      assert.ok(lean(makeTrunk(shape, { bend: 2 })) > 1.5 * lean(a), 'bend 2 doubles the lean');
+      assert.equal(makeTrunk(shape, { branches: 50 }).tips.length, 50);
+      assert.notDeepEqual(makeTrunk(shape, { seed: 77 }).meshes[0].p.slice(0, 300), a.meshes[0].p.slice(0, 300), 'another seed, another trunk');
+      assert.ok(makeTrunk(shape, { lod: 1 }).tri < 0.3 * a.tri, 'a light LOD');
+      // the leaves grow from the generated branches
+      assert.ok(placeLeaves(a.attach, { seed: MODEL_SEED, height: 4 }).leaves.length >= 80);
+    });
+  }
 } else console.log('  -- 风梳木 assets not in this checkout (design/vesper/flora/windHarp/), skipped');
 
 console.log(`vespertest: ${passed} passed`);

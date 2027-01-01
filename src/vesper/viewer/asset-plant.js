@@ -22,6 +22,8 @@ async function loadSet(dir) {
         leafLength: leaf.scene.userData?.length ?? leaf.parser.json.scenes[0].extras?.length ?? 1.286,
       };
       if (!set.trunk[0] || !set.leaf[0]) throw new Error(`${dir}: trunk_LOD0 / leaf_LOD0 missing`);
+      // the generated trunk: its measurements and the unwrapped bark (optional)
+      try { Object.assign(set, await loadBark(dir)); } catch (e) { console.warn(`${dir}: no generated trunk`, e.message); }
       for (const m of [...set.trunk, ...set.leaf]) if (m) {
         const mat = m.material;
         for (const t of [mat.map, mat.normalMap, mat.roughnessMap]) if (t) t.anisotropy = 8;
@@ -57,19 +59,70 @@ function translucent(mat, k) {
   mat.needsUpdate = true;
 }
 
+function loadImage(url) {
+  return new Promise((resolve, reject) => { const im = new Image(); im.onload = () => resolve(im); im.onerror = () => reject(new Error(url)); im.src = url; });
+}
+
+async function loadBark(dir) {
+  const [shape, hImg] = await Promise.all([
+    fetch(dir + 'shape.json').then((r) => { if (!r.ok) throw new Error(`shape.json: ${r.status}`); return r.json(); }),
+    loadImage(dir + 'bark_height.png'),
+  ]);
+  const c = document.createElement('canvas'); c.width = hImg.width; c.height = hImg.height;
+  const cx = c.getContext('2d', { willReadFrequently: true }); cx.drawImage(hImg, 0, 0);
+  const px = cx.getImageData(0, 0, c.width, c.height).data, W = c.width, Hh = c.height;
+  const at = (x, y) => px[4 * (((y % Hh) + Hh) % Hh * W + ((x % W) + W) % W)] / 255;
+  // bilinear, wrapping; v = 0 is the top row (glTF convention, as baked)
+  const height = (u, v) => {
+    const x = u * W - 0.5, y = v * Hh - 0.5, x0 = Math.floor(x), y0 = Math.floor(y), fx = x - x0, fy = y - y0;
+    return (at(x0, y0) * (1 - fx) + at(x0 + 1, y0) * fx) * (1 - fy) + (at(x0, y0 + 1) * (1 - fx) + at(x0 + 1, y0 + 1) * fx) * fy;
+  };
+  const tl = new THREE.TextureLoader();
+  const tex = (name, srgb) => {
+    const t = tl.load(dir + name); t.flipY = false; t.wrapS = t.wrapT = THREE.RepeatWrapping; t.anisotropy = 8;
+    if (srgb) t.colorSpace = THREE.SRGBColorSpace;
+    return t;
+  };
+  const barkMat = new THREE.MeshStandardMaterial({
+    map: tex('bark_basecolor.jpg', true), normalMap: tex('bark_normal.png'), roughnessMap: tex('bark_orm.jpg'),
+    normalScale: new THREE.Vector2(1, -1),          // baked with the glTF convention: green points to -v
+    vertexColors: true, metalness: 0, roughness: 1,
+  });
+  return { shape, bark: { height }, barkMat };
+}
+
+function meshFrom(m, mat) {
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(m.p, 3));
+  g.setAttribute('normal', new THREE.BufferAttribute(m.n, 3));
+  g.setAttribute('uv', new THREE.BufferAttribute(m.uv, 2));
+  g.setAttribute('color', new THREE.BufferAttribute(m.rgb, 3));
+  g.setIndex(new THREE.BufferAttribute(m.idx, 1));
+  const mesh = new THREE.Mesh(g, mat); mesh.name = m.name; mesh.castShadow = mesh.receiveShadow = true;
+  return mesh;
+}
+
 /** Build one plant. Returns { group, tri, meshes, config, ms } or throws when the assets are missing. */
 export async function buildAssetPlant(species, opts) {
   const t0 = performance.now();
   const set = await loadSet(species.asset.dir);
   const lod = opts.lod ? 1 : 0;
-  const { scale, leaves, config } = species.asset.place(set.attach, opts, set.leafLength);
-  const group = new THREE.Group();
-
-  const trunkSrc = set.trunk[lod] || set.trunk[0];
-  const trunk = new THREE.Mesh(trunkSrc.geometry, trunkSrc.material);
-  trunk.scale.setScalar(scale); trunk.castShadow = trunk.receiveShadow = true; trunk.name = 'Trunk';
-  trunk.userData.keep = true;
-  group.add(trunk);
+  const group = new THREE.Group(), meshes = [];
+  const triOf = (g) => (g.index ? g.index.count : g.attributes.position.count) / 3;
+  let attach = set.attach, tri = 0, generated = false;
+  if (set.shape && species.asset.trunk && !opts.model) {
+    // the trunk generated from the model's measurements, in its bark
+    const tr = species.asset.trunk(set.shape, opts, set.bark);
+    for (const m of tr.meshes) { const mesh = meshFrom(m, set.barkMat); group.add(mesh); meshes.push(mesh); }
+    attach = tr.attach; tri += tr.tri; generated = true;
+  } else {
+    const trunkSrc = set.trunk[lod] || set.trunk[0];
+    const trunk = new THREE.Mesh(trunkSrc.geometry, trunkSrc.material);
+    trunk.scale.setScalar(Math.min(5.5, Math.max(2.5, opts.height ?? 4)) / set.attach.height);
+    trunk.castShadow = trunk.receiveShadow = true; trunk.name = 'Trunk'; trunk.userData.keep = true;
+    group.add(trunk); meshes.push(trunk); tri += triOf(trunkSrc.geometry);
+  }
+  const { leaves, config } = species.asset.place(attach, opts, set.leafLength);
 
   const leafSrc = set.leaf[lod] || set.leaf[0];
   const wet = Math.min(1, Math.max(0, (config.humidity ?? 70) / 100));
@@ -80,15 +133,13 @@ export async function buildAssetPlant(species, opts) {
   const M = new THREE.Matrix4(), P = new THREE.Vector3(), Q = new THREE.Quaternion(), S = new THREE.Vector3();
   leaves.forEach((l, i) => { M.compose(P.fromArray(l.p), Q.fromArray(l.q), l.sv ? S.fromArray(l.sv) : S.setScalar(l.s)); inst.setMatrixAt(i, M); });
   inst.instanceMatrix.needsUpdate = true; inst.computeBoundingSphere(); inst.computeBoundingBox?.();
-  group.add(inst);
-
-  const triOf = (g) => (g.index ? g.index.count : g.attributes.position.count) / 3;
-  const tri = triOf(trunkSrc.geometry) + triOf(leafSrc.geometry) * leaves.length;
+  group.add(inst); meshes.push(inst);
+  tri += triOf(leafSrc.geometry) * leaves.length;
   group.updateMatrixWorld(true);
   const box = new THREE.Box3().setFromObject(group, true);
   return {
-    group, tri, config, leaves: leaves.length,
+    group, tri, config, leaves: leaves.length, generated,
     bounds: [box.min.x, box.min.y, box.min.z, box.max.x, box.max.y, box.max.z],
-    meshes: [trunk, inst], ms: performance.now() - t0,
+    meshes, ms: performance.now() - t0,
   };
 }

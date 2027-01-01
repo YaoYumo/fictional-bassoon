@@ -380,11 +380,226 @@ def bake_trunk(src, out_glb, out_json, size=2048):
     print(f'trunk: {len(I)} tris (LOD1 {len(I1)}), textures {size}, {len(tips)} branch tips; {out_glb.stat().st_size / 1e6:.2f} MB')
 
 
+# ----------------------------------------------------------------------------- trunk shape (for the generator)
+def bez(Pc, t):
+    t = np.asarray(t, np.float64)[:, None]; k = 1 - t
+    return Pc[0] * k ** 3 + 3 * Pc[1] * k * k * t + 3 * Pc[2] * k * t * t + Pc[3] * t ** 3
+
+
+def voxel_solid(P, I, vs):
+    """Solid voxels of a (not necessarily closed) mesh: the surface, filled slice by slice along each
+    axis, kept where two of the three agree."""
+    lo = P.min(0) - 3 * vs; dims = np.ceil((P.max(0) + 3 * vs - lo) / vs).astype(int)
+    occ = np.zeros(dims, bool)
+    a, b, c = P[I[:, 0]], P[I[:, 1]], P[I[:, 2]]
+    L = np.maximum(np.linalg.norm(b - a, axis=1), np.maximum(np.linalg.norm(c - a, axis=1), np.linalg.norm(c - b, axis=1)))
+    k = np.ceil(L / (vs * 0.5)).astype(int) + 1
+    for kk in np.unique(k):
+        sel = np.where(k == kk)[0]
+        u, v = np.meshgrid(np.arange(kk + 1), np.arange(kk + 1)); msk = (u + v) <= kk; u = u[msk] / kk; v = v[msk] / kk
+        pts = a[sel, None] * (1 - u - v)[None, :, None] + b[sel, None] * u[None, :, None] + c[sel, None] * v[None, :, None]
+        ijk = np.floor((pts.reshape(-1, 3) - lo) / vs).astype(int); occ[ijk[:, 0], ijk[:, 1], ijk[:, 2]] = True
+    sh = ndimage.binary_closing(occ, iterations=1)
+    cnt = np.zeros(sh.shape, np.uint8)
+    for ax in range(3):
+        f = np.zeros_like(sh)
+        for i in range(sh.shape[ax]):
+            sl = [slice(None)] * 3; sl[ax] = i; sl = tuple(sl)
+            f[sl] = ndimage.binary_fill_holes(sh[sl])
+        cnt += f
+    return (cnt >= 2) | sh, lo
+
+
+def measure_trunk(P, I, tips, foot_pt):
+    """The trunk as the generator needs it: a Bezier spine, girth along it, the crown branches as
+    routes off the spine (one per branch tip), the claw roots, and the rope's twist."""
+    from skimage.morphology import skeletonize
+    H = P[:, 1].max(); vs = 0.0025 * H / 0.98
+    solid, lo = voxel_solid(P, I, vs)
+    dt = ndimage.distance_transform_edt(solid) * vs
+    sk = skeletonize(solid); ijk = np.argwhere(sk); S = lo + (ijk + 0.5) * vs; R = dt[sk]
+    # the spine: the thick chain of the skeleton up through the arch ...
+    thick = (R > 0.009 * H) & (S[:, 1] > 0.3 * H)
+    g = np.zeros(sk.shape, bool); g[tuple(ijk[thick].T)] = True
+    lab, _ = ndimage.label(ndimage.binary_dilation(g, iterations=2), structure=np.ones((3, 3, 3)))
+    L = lab[tuple(ijk[thick].T)]; C = S[thick][L == np.bincount(L)[1:].argmax() + 1]
+    pairs = cKDTree(C).query_pairs(4 * vs, output_type='ndarray')
+    w = np.linalg.norm(C[pairs[:, 0]] - C[pairs[:, 1]], axis=1)
+    G = sparse.coo_matrix((np.r_[w, w], (np.r_[pairs[:, 0], pairs[:, 1]], np.r_[pairs[:, 1], pairs[:, 0]])), shape=(len(C),) * 2).tocsr()
+    d = dijkstra(G, indices=np.argmin(C[:, 1])); ok = np.isfinite(d); C, d = C[ok], d[ok]
+    line = np.array([C[(d >= a) & (d < a + 0.02 * H)].mean(0) for a in np.arange(0, d.max() + 1e-9, 0.02 * H) if ((d >= a) & (d < a + 0.02 * H)).any()])
+    # ... and the foot from slices of the mesh, where the skeleton is lost in the flare
+    low = []
+    for y in np.arange(0.02 * H, 0.3 * H, 0.02 * H):
+        q = P[np.abs(P[:, 1] - y) < 0.006 * H]; q = q[np.linalg.norm(q[:, [0, 2]] - line[0, [0, 2]], axis=1) < 0.09 * H]
+        if len(q): low.append([q[:, 0].mean(), y, q[:, 2].mean()])
+    low = np.array(low); pts = np.vstack([low, line[line[:, 1] > low[-1, 1] + 0.01 * H]])
+    P0 = np.array([pts[0, 0], 0.0, pts[0, 2]]); P3 = pts[-1]
+    seg = np.linalg.norm(np.diff(pts, axis=0), axis=1); t = np.concatenate([[0], np.cumsum(seg)]) / seg.sum()
+    for _ in range(30):
+        k = 1 - t; A = np.stack([3 * k * k * t, 3 * k * t * t], 1)
+        sol = np.linalg.lstsq(A, pts - np.outer(k ** 3, P0) - np.outer(t ** 3, P3), rcond=None)[0]
+        Pc = np.array([P0, sol[0], sol[1], P3])
+        tt = np.linspace(0, 1, 400); t = tt[cKDTree(bez(Pc, tt)).query(pts)[1]]
+    spine_err = float(np.linalg.norm(bez(Pc, t) - pts, axis=1).max())
+    # girth: the vertices in a thin slab across the spine
+    tt = np.linspace(0, 1, 401); SP = bez(Pc, tt); ST = norm(np.gradient(SP, axis=0))
+    girth = []
+    for ti in np.linspace(0, 1, 33):
+        j = int(round(ti * 400)); q = P - SP[j]; along = q @ ST[j]; perp = q - np.outer(along, ST[j]); r = np.linalg.norm(perp, axis=1)
+        sel = (np.abs(along) < 0.008 * H) & (r < 0.1 * H)
+        rr = r[sel] if sel.sum() > 8 else np.array([0.02 * H])
+        girth.append([round(float(ti), 4), round(float(np.percentile(rr, 50)), 4), round(float(np.percentile(rr, 85)), 4)])
+    girth = np.array(girth)
+    # the slabs catch roots at the foot and limbs at the arch: a robust, smooth profile instead
+    med = ndimage.median_filter(girth[:, 1], size=5, mode='nearest')
+    top = np.searchsorted(girth[:, 0], 0.78); med[top:] = med[top] * (1 - 0.45 * (girth[top:, 0] - girth[top, 0]) / (1 - girth[top, 0]))
+    girth[:, 1] = smooth1(med, 2); girth[:, 2] = girth[:, 1] * 1.25
+    # the crown: one route per branch tip, from where it leaves the spine out to the tip
+    spine_tree = cKDTree(SP); sk_tree = cKDTree(S)
+    branches = []
+    for tp in tips:
+        path = np.array(tp['path'])                                   # tip -> inward
+        dd, jj = spine_tree.query(path)
+        rg = np.interp(tt[jj], girth[:, 0], girth[:, 2])
+        inside = np.where(dd < rg * 1.4 + 0.004 * H)[0]
+        cut = inside[0] if len(inside) else len(path) - 1
+        if cut < 3: continue
+        route = path[:cut + 1][::-1]                                   # spine -> tip
+        ta = float(tt[jj[cut]])
+        # smooth and resample to 12 points
+        seg = np.linalg.norm(np.diff(route, axis=0), axis=1); cum = np.concatenate([[0], np.cumsum(seg)])
+        if cum[-1] < 0.05 * H: continue
+        route = np.array([np.interp(np.linspace(0, cum[-1], 24), cum, route[:, j]) for j in range(3)]).T
+        route = smooth1(route, 3)[::2]
+        route = np.vstack([route, path[:1]])                          # end exactly at the tip
+        rad = [float(R[sk_tree.query(q)[1]]) for q in route]
+        origin = bez(Pc, [ta])[0]
+        branches.append({'t': round(ta, 4), 'route': (route - origin).round(4).tolist(),
+                         'r0': round(float(np.clip(np.median(rad[:3]), 0.003 * H, 0.02 * H)), 4),
+                         'r1': round(float(np.clip(np.median(rad[-4:]), 0.002 * H, 0.008 * H)), 4)})
+    # claw roots: where the solid meets the ground, outside the flare
+    j0 = int((0.012 * H - lo[1]) / vs); sl = solid[:, j0, :]
+    fx, fz = (P0[0] - lo[0]) / vs, (P0[2] - lo[2]) / vs
+    gi, gk = np.meshgrid(np.arange(sl.shape[0]), np.arange(sl.shape[1]), indexing='ij')
+    rflare = float(girth[0, 2]) * 1.15 / vs
+    out = sl & (np.hypot(gi - fx, gk - fz) > rflare)
+    lab, n = ndimage.label(out)
+    roots = []
+    for c in range(1, n + 1):
+        msk = lab == c
+        if msk.sum() < 6: continue
+        dx, dz = (gi[msk] - fx) * vs, (gk[msk] - fz) * vs; dist = np.hypot(dx, dz)
+        far = dist.argmax()
+        roots.append({'az': round(float(np.arctan2(dz[far], dx[far])), 4), 'reach': round(float(dist.max()), 4),
+                      'r0': round(float(np.sqrt(msk.sum() / np.pi) * vs), 4)})
+    roots.sort(key=lambda r: r['az'])
+    return {'height': float(H), 'spine': Pc.round(4).tolist(), 'spine_err': round(spine_err, 4), 'girth': girth.tolist(),
+            'branches': branches, 'roots': roots}
+
+
+def bake_bark(m, shape, out_dir, TW=256, TH=1024, SS=2, y_from=0.3, y_to=0.8):
+    """Unwrap the trunk round its spine between two heights: colour, normal, roughness and the
+    surface's radius (a height map the generator displaces its tube by). The strip is sheared so
+    the rope's strands run straight down it, and cross-faded top to bottom so it tiles."""
+    P, Nv, UV, I = m['P'], m['N'], m['UV'], m['I']
+    Pc = np.array(shape['spine']); H = shape['height']; girth = np.array(shape['girth'])
+    tt = np.linspace(0, 1, 801); SP = bez(Pc, tt)
+    t0 = tt[np.argmin(np.abs(SP[:, 1] - y_from * H))]; t1 = tt[np.argmin(np.abs(SP[:, 1] - y_to * H))]
+    tt = np.linspace(t0, t1, 400); SP = bez(Pc, tt); ST = norm(np.gradient(SP, axis=0))
+    cum = np.concatenate([[0], np.cumsum(np.linalg.norm(np.diff(SP, axis=0), axis=1))]); Ls = float(cum[-1])
+    # parallel-transport frame
+    Nf = np.zeros_like(ST); Bf = np.zeros_like(ST); e = np.array([1.0, 0, 0])
+    for i, T in enumerate(ST):
+        v = np.cross(T, e); v /= np.linalg.norm(v); e = np.cross(v, T); Nf[i] = e; Bf[i] = v
+    # vertex coords: s, theta, r
+    j = cKDTree(SP).query(P)[1]; q = P - SP[j]
+    along = (q * ST[j]).sum(1); sv = cum[j] + along
+    x, y = (q * Nf[j]).sum(1), (q * Bf[j]).sum(1); th = np.arctan2(y, x); r = np.hypot(x, y)
+    rg = np.interp(tt[j], girth[:, 0], girth[:, 2])
+    keep = (r < rg * 1.8) & (sv > -0.02) & (sv < Ls + 0.02)
+    tri = I[keep[I].all(1)]
+    BW, BH = TW * SS, TH * SS
+    u = (th / (2 * np.pi) + 0.5) * BW; v = sv / Ls * BH
+    xy = np.stack([u, v], 1)[tri]
+    # triangles across the seam: move them to one side and draw them twice
+    span = xy[:, :, 0].max(1) - xy[:, :, 0].min(1); wrap = span > BW / 2
+    xw = xy[wrap].copy(); xw[:, :, 0] = np.where(xw[:, :, 0] < BW / 2, xw[:, :, 0] + BW, xw[:, :, 0])
+    xw2 = xw.copy(); xw2[:, :, 0] -= BW
+    XY = np.concatenate([xy[~wrap], xw, xw2]); TR = np.concatenate([tri[~wrap], tri[wrap], tri[wrap]])
+    dPdu, dPdb = tri_frames(P, UV, I)
+    # triangle ids must index the full mesh for the frames
+    tid_map = np.concatenate([np.where(keep[I].all(1))[0][~wrap], np.where(keep[I].all(1))[0][wrap], np.where(keep[I].all(1))[0][wrap]])
+    attrs = np.concatenate([UV, Nv, r[:, None]], 1)[TR]
+    buf, tid, cov = raster(XY, attrs, r[TR], BW, BH, True)
+    t = tid_map[np.clip(tid, 0, None)]
+    tex = {k: np.asarray(tex_image(m, k).convert('RGB'), np.float32) / 255 for k in ('baseColorTexture', 'normal', 'metallicRoughnessTexture')}
+    uvs = buf[..., :2]; nrm = norm(buf[..., 2:5]); rad = buf[..., 5]
+    nw = from_tangent(sample(tex['normal'], uvs) * 2 - 1, nrm, dPdu[t], dPdb[t])
+    # the tube's frame per texel
+    rows = np.clip(((np.arange(BH) + 0.5) / BH * 399).astype(int), 0, 399)
+    thc = ((np.arange(BW) + 0.5) / BW - 0.5) * 2 * np.pi
+    Nr = Nf[rows][:, None] * np.cos(thc)[None, :, None] + Bf[rows][:, None] * np.sin(thc)[None, :, None]
+    Tc = -Nf[rows][:, None] * np.sin(thc)[None, :, None] + Bf[rows][:, None] * np.cos(thc)[None, :, None]
+    Bt = -np.broadcast_to(ST[rows][:, None], Nr.shape)
+    tn = to_tangent(nw, Nr, Tc, Bt); tn[..., 2] = np.abs(tn[..., 2]); tn = norm(tn)
+    bc = sample(tex['baseColorTexture'], uvs); rm = sample(tex['metallicRoughnessTexture'], uvs)
+    rad = fill_empty(rad, cov); bc = fill_empty(bc, cov); rm = fill_empty(rm, cov); tn = fill_empty(tn, cov)
+    rel = rad / np.maximum(rad.mean(1, keepdims=True), 1e-6)       # radius relative to the row's mean
+    # the twist: the shear that makes the strands run straight down the strip
+    best, shear = 1e9, 0.0
+    for sh_ in np.linspace(-1.5, 1.5, 121):                           # u per full strip height
+        dv = 16; du = sh_ * dv / BH * BW
+        a = rel[:-dv]; b = np.roll(rel[dv:], -int(round(du)), axis=1)
+        err = np.abs(a - b).mean()
+        if err < best: best, shear = err, sh_
+    def unshear(img):
+        out = np.empty_like(img)
+        for i in range(BH): out[i] = np.roll(img[i], -int(round(shear * i / BH * BW)), axis=0)
+        return out
+    bc, rm, tn, rel = unshear(bc), unshear(rm), unshear(tn), unshear(rel)
+    # tile top to bottom: cross-fade the last 20 % into the first
+    f = int(BH * 0.2)
+    def tile(img):
+        img = img.copy(); w = (np.arange(f) / f)[:, None] if img.ndim == 2 else (np.arange(f) / f)[:, None, None]
+        img[:f] = img[:f] * w + img[-f:] * (1 - w)
+        return img[:BH - f]
+    bc, rm, tn, rel = tile(bc), tile(rm), tile(tn), tile(rel)
+    h = bc.shape[0]; oh = TH * h // BH
+    down = lambda a: np.asarray(Image.fromarray(a.astype(np.float32)).resize((TW, oh), Image.BOX)) if a.ndim == 2 else \
+        np.stack([np.asarray(Image.fromarray(a[..., c].astype(np.float32)).resize((TW, oh), Image.BOX)) for c in range(a.shape[2])], 2)
+    bc, rm, tn, rel = down(bc), down(rm), norm(down(tn)), down(rel)
+    to8 = lambda a: (np.clip(a, 0, 1) * 255 + 0.5).astype(np.uint8)
+    Image.fromarray(to8(bc)).save(out_dir / 'bark_basecolor.jpg', quality=92)
+    Image.fromarray(to8(tn * 0.5 + 0.5)).save(out_dir / 'bark_normal.png', optimize=True)
+    orm = np.stack([np.ones_like(rm[..., 0]), rm[..., 1], np.zeros_like(rm[..., 0])], 2)
+    Image.fromarray(to8(orm)).save(out_dir / 'bark_orm.jpg', quality=92)
+    hmin, hmax = float(rel.min()), float(rel.max())
+    # the height is for displacing a coarse tube: keep the strands, drop what the normal map carries
+    Image.fromarray(to8(ndimage.gaussian_filter((rel - hmin) / (hmax - hmin), (3, 4), mode='wrap'))).save(out_dir / 'bark_height.png', optimize=True)
+    tile_len = Ls * (h / BH)                                           # model units of trunk per texture repeat
+    gref = float(np.interp((t0 + t1) / 2, girth[:, 0], girth[:, 2]))
+    turns = shear / (Ls)                                               # strand turns per model unit
+    return {'tile': round(tile_len, 4), 'gref': round(gref, 4), 'twist': round(float(turns), 4),
+            'height_range': [round(hmin, 4), round(hmax, 4)], 'size': [TW, oh]}
+
+
+def bake_shape(src, out):
+    m = load_mesh(src); P, I = m['P'], m['I']
+    att = json.load(open(out / 'attach.json'))
+    shape = measure_trunk(P, I, att['tips'], np.array(att['foot']))
+    shape['bark'] = bake_bark(m, shape, out)
+    json.dump(shape, open(out / 'shape.json', 'w'), separators=(',', ':'))
+    b = shape['bark']
+    print(f"shape: spine fit ±{shape['spine_err']:.3f}, {len(shape['branches'])} crown branches, {len(shape['roots'])} roots, "
+          f"twist {b['twist']:.2f} turns/unit, bark {b['size'][0]}x{b['size'][1]} per {b['tile']:.3f} of trunk")
+
+
 if __name__ == '__main__':
     ap = argparse.ArgumentParser()
     ap.add_argument('id')
     ap.add_argument('--out', default=None)
-    ap.add_argument('--only', choices=['leaf', 'trunk'], default=None)
+    ap.add_argument('--only', choices=['leaf', 'trunk', 'shape'], default=None)
     ap.add_argument('--width-axis', default='z')
     a = ap.parse_args()
     src = ROOT / 'design/vesper/flora-src' / a.id
@@ -392,3 +607,4 @@ if __name__ == '__main__':
     out.mkdir(parents=True, exist_ok=True)
     if a.only in (None, 'leaf'): bake_leaf(src / 'leaf.glb', out / 'leaf.glb', a.width_axis)
     if a.only in (None, 'trunk'): bake_trunk(src / 'trunk.glb', out / 'trunk.glb', out / 'attach.json')
+    if a.only in (None, 'shape'): bake_shape(src / 'trunk.glb', out)

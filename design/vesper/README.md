@@ -89,6 +89,26 @@ The first one is 风梳木 (`windHarp`).
   - `attach.json`: the branch tips. The bake walks the surface from the foot of the trunk and
     keeps the ends the walk cannot go past, ignoring bumps on the rope. Each tip carries the path
     back toward the trunk.
+  - `shape.json` and `bark_*`: the trunk **measured for the generator** (scikit-image as well):
+    - the spine: a voxel skeleton of the thick part plus mesh slices at the foot, fitted with a
+      cubic Bezier;
+    - the girth along it, smoothed so roots and limbs do not count;
+    - each crown branch as a route off the spine: 36 for 风梳木;
+    - the claw roots: direction, reach and thickness;
+    - the bark: the trunk unwrapped round its spine (0.3–0.8 of the height), sheared along the
+      rope's twist (1.73 turns per unit of height) and cross-faded to tile. It is written as
+      base colour, normal, roughness and a height map of the strands.
+    - `--only shape` redoes just this part.
+- `src/vesper/flora/wind-harp-trunk.js` (`makeTrunk`, pure maths) builds the trunk from
+  `shape.json`:
+  - the trunk, one tube per branch and one per root, in the bark;
+  - the height map displaces the tube into the twisted strands;
+  - **seed 4410 rebuilds the model as measured**, with the same crown branches and the same bend;
+  - other seeds move the spine and reuse the branch routes, turned and stretched;
+  - 主干弯曲 scales the lean (0 straight, 1 as modelled, 2 double);
+  - 冠状分支数量 sets the number of branches (0 = the model's);
+  - LOD1 has about a sixth of the triangles.
+  The viewer uses it by default. 「用原模型树干」 shows the modelled trunk to compare.
 - `src/vesper/flora/wind-harp-asset.js` (`placeLeaves`, pure maths) hangs the leaves from those
   paths, at the tips and back along the upper limbs, as a curtain off the arch (90–125 by seed).
   - Each strip is 34–58 % of the tree long, as in the atlas, and stops short of the ground.

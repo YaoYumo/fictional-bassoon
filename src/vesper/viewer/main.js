@@ -24,7 +24,7 @@ const ABOUT = {
   frostWeave: ['雪线下缘与融水沟', '匍匐茎沿融水沟分枝；有融水处叶面酒红，干坡灰白卷曲。'],
   saltWindow: ['盐壳裂隙', '只有顶端的琥珀色薄窗让光进去；渗水段饱满，旧水路干瘪。'],
 };
-const TOGGLES = { roots: '根系', dew: '露水 / 水膜', hairs: '银毛' };
+const TOGGLES = { roots: '根系', dew: '露水 / 水膜', hairs: '银毛', model: '用原模型树干（对比）' };
 
 const canvas = $('view');
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, stencil: true, powerPreference: 'high-performance' });
@@ -264,7 +264,7 @@ function rebuild(debounce = false, reframe = false) {
         lastSize = size;
       }
       const h = p.bounds[4], tall = h >= 1 ? `${h.toFixed(2)} m` : `${(h * 100).toFixed(1)} cm`;
-      $('flora-stats').textContent = `种子 ${p.config.seed} · 高 ${tall} · ${fmt(p.tri)} 个三角形 · ${p.asset ? `手工资产 · ${p.leaves} 片叶` : `${p.M.length} 个网格`} · 生成 ${fmt(p.ms)} ms`;
+      $('flora-stats').textContent = `种子 ${p.config.seed} · 高 ${tall} · ${fmt(p.tri)} 个三角形 · ${p.asset ? `${p.generated ? '程序化树干' : '原模型树干'} · ${p.leaves} 片叶` : `${p.M.length} 个网格`} · 生成 ${fmt(p.ms)} ms`;
     } catch (e) {
       $('flora-stats').textContent = '生成失败：' + e.message; console.error(e);
     } finally { $('busy').style.display = 'none'; }

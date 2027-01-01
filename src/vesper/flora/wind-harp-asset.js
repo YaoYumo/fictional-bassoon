@@ -12,7 +12,8 @@ export const ASSET_DIR = 'design/vesper/flora/windHarp/';
 
 // wind: the prevailing wind the trunk grew in; gust: where today's wind blows, in degrees from it.
 // "弯曲主干记录常年风向，悬垂叶尖显示当下风向" -- when the two disagree, the wind has turned.
-export const defaults = { seed: 4410, height: 4, wind: 0.7, gust: 0, humidity: 70, fronds: 0, lod: 0 };
+// bend, branches: the generated trunk (wind-harp-trunk.js); model: the modelled trunk instead, to compare.
+export const defaults = { seed: 4410, height: 4, bend: 1, branches: 0, wind: 0.7, gust: 0, humidity: 70, fronds: 0, model: false, lod: 0 };
 
 // point and direction `d` model units back along a tip's path
 function along(path, d) {

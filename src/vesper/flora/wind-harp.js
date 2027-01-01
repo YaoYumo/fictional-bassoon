@@ -10,6 +10,7 @@ import {
   rad, rng, sheet, smooth, sub, twig, unit, mesh, exp,
 } from './kit.js';
 import { ASSET_DIR, placeLeaves, defaults as assetDefaults } from './wind-harp-asset.js';
+import { makeTrunk } from './wind-harp-trunk.js';
 
 export const mats = [['Membrane • lamina', 0.05, 0.38], ['Rope bark', 0, 0.62], ['Claw roots', 0, 0.74], ['Condensation', 0.22, 0.125]];
 
@@ -141,11 +142,13 @@ export const species = {
   seeds: [4410, 77, 902, 3141, 515, 2024],
   params: [
     { key: 'height', zh: '株高 (m)', min: 3, max: 5, step: 0.1 },
+    { key: 'bend', zh: '主干弯曲', min: 0, max: 2, step: 0.05, note: '1 = 原模型的弯曲；0 = 笔直' },
+    { key: 'branches', zh: '冠状分支数量', min: 0, max: 80, step: 1, note: '0 = 原模型的分支（种子 4410 完全按原模型）' },
     { key: 'wind', zh: '常年风力', min: 0, max: 1, step: 0.05, note: '叶片顺风飘出的程度和方向集中度' },
     { key: 'gust', zh: '当下风向 (°)', min: -180, max: 180, step: 5, note: '相对常年风向；悬垂叶尖指向当下风向，与主干弯向相反时说明风已转向' },
     { key: 'humidity', zh: '雾量', min: 0, max: 100, note: '雾多叶片更密、更长、更润' },
     { key: 'fronds', zh: '叶片数量', min: 0, max: 200, step: 5, note: '0 = 随种子' },
   ],
-  asset: { dir: ASSET_DIR, place: placeLeaves },
+  asset: { dir: ASSET_DIR, place: placeLeaves, trunk: makeTrunk },
   make, mats,
 };
