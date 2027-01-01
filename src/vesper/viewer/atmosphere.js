@@ -18,8 +18,11 @@
 //     mist) in the lowest kilometre or so: grey, scattering mostly forward,
 //     as thick as the visibility at the ground says (hazeB = 3.912 / the
 //     visibility, the Koschmieder limit; 0 for none). It is what limits how far
-//     one sees over the ground or the sea (10 km or less), while from a few km
-//     up the sky overhead stays clear. Its optical depth is exact along a
+//     one sees over the ground or the sea, while from a few km up the sky
+//     overhead stays clear. Close by there is next to none of it: along a way
+//     it begins some distance off (hazeS.x) and comes up to its full density
+//     over the next hazeS.y (linearly), so the ground near the eye stays clear
+//     and the far ground goes into it (hazeFor: the numbers for a visibility). Its optical depth is exact along a
 //     straight way (for a way to the ground: the height's exponential along a
 //     line, less the line's dip between its ends; out of the air: Chapman), its
 //     light a single colour along the way (the sunlight one optical depth in,
@@ -42,7 +45,13 @@ export const ATMO_GLSL = /* glsl */`
   const vec3 ATM_BR = ${v3(ATMO.BR)}, ATM_BO = ${v3(ATMO.BO)};
   #define ATM_HB ${f(HAZE_H)}
   uniform float hazeB;
-  float atmHazeT = 1.0;    // the haze's own share of the last atmScatter's transmittance
+  uniform vec2 hazeS;      // where along a way the haze begins, and over how far it comes up to full (m)
+  float atmHazeT = 1.0;
+  // how much of a way of length L the haze fills (in metres at full density)
+  float hazeW(float L) {
+    float s = hazeS.x, r = max(hazeS.y, 1e-3);
+    return L <= s ? 0.0 : (L < s + r ? (L - s) * (L - s) / (2.0 * r) : L - s - 0.5 * r);
+  }    // the haze's own share of the last atmScatter's transmittance
   const float ATM_BM = ${f(ATMO.BM)}, ATM_BME = ${f(ATMO.BM * 1.1)}, ATM_G = ${ATMO.G.toFixed(3)}, ATM_MS = ${ATMO.MS.toFixed(3)}, ATM_EXP = ${ATMO.EXPOSURE.toFixed(2)};
   // the column along a ray from height h (in scale heights) at cos zenith c,
   // in scale heights, X = R / H; for rays that clear the planet only
@@ -79,12 +88,19 @@ export const ATMO_GLSL = /* glsl */`
   // the low haze's optical depth along o + d t for t in [ta, tb]
   // (tb >= 1e8: on out of the air)
   float hazeDepth(vec3 o, vec3 d, float ta, float tb, float R) {
-    vec3 pa = o + d * ta; float ra = length(pa), aa = ra - R;
-    if (tb >= 1e8) return hazeB * ATM_HB * atmChapman(R / ATM_HB, max(aa, 0.0) / ATM_HB, dot(pa, d) / ra);
-    float ab = length(o + d * tb) - R, am = length(o + d * (0.5 * (ta + tb))) - R;
+    if (tb >= 1e8) {
+      // out of the air: the column from where it begins, and from where it is full
+      float col = 0.0;
+      for (int i = 0; i < 2; i++) {
+        vec3 pa = o + d * (ta + hazeS.x + (i == 0 ? 0.0 : hazeS.y)); float ra = length(pa);
+        col += 0.5 * atmChapman(R / ATM_HB, max(ra - R, 0.0) / ATM_HB, dot(pa, d) / ra);
+      }
+      return hazeB * ATM_HB * col;
+    }
+    float aa = length(o + d * ta) - R, ab = length(o + d * tb) - R, am = length(o + d * (0.5 * (ta + tb))) - R;
     float x = (ab - aa) / ATM_HB, ea = exp(-aa / ATM_HB);
     float avg = abs(x) < 1e-3 ? ea * (1.0 - 0.5 * x) : (ea - exp(-ab / ATM_HB)) / x;
-    return hazeB * (tb - ta) * avg * exp(clamp((0.5 * (aa + ab) - am) / ATM_HB, 0.0, 20.0));
+    return hazeB * hazeW(tb - ta) * avg * exp(clamp((0.5 * (aa + ab) - am) / ATM_HB, 0.0, 20.0));
   }
   // the light the air scatters toward o along d out to tEnd (and no further
   // than the top of the air), N steps; T the transmittance over the same way
@@ -116,7 +132,7 @@ export const ATMO_GLSL = /* glsl */`
       float th = exp(-hazeDepth(o, d, t0, tEnd >= 1e8 ? 1e9 : tEnd, R));
       // its light: the sunlight one optical depth in (at most 30 km), scattered
       // mostly forward, and the light of the sky and of the haze about it
-      float ts = t0 + min(min(tEnd, t1) - t0, min(1.0 / (hazeB * exp(-max(length(o + d * t0) - R, 0.0) / ATM_HB) + 1e-9), 3e4));
+      float ts = t0 + min(min(tEnd, t1) - t0, hazeS.x + 0.5 * hazeS.y + min(1.0 / (hazeB * exp(-max(length(o + d * t0) - R, 0.0) / ATM_HB) + 1e-9), 3e4));
       vec3 ps = o + d * ts; float mus = dot(ps, s) / length(ps);
       float gH = 0.55, PH = 0.0795775 * (1.0 - gH * gH) / pow(1.0 + gH * gH - 2.0 * gH * c, 1.5);
       vec3 S = atmSun(ps, s, R) * (0.28 + 2.4 * PH) + vec3(0.14, 0.17, 0.22) * smoothstep(-0.15, 0.25, mus);
@@ -126,6 +142,24 @@ export const ATMO_GLSL = /* glsl */`
     return L;
   }
 `;
+
+/**
+ * The low haze for a visibility V (m): its extinction at the ground (1/m), where
+ * along a way it begins and over how far it comes up to full. Near nothing
+ * within about an eighth of V; the extinction such that at V, all told, 2% of
+ * the contrast is left (the Koschmieder limit).
+ */
+export function hazeFor(V) {
+  const s = Math.min(4000, Math.max(150, 0.12 * V)), r = 2 * s;
+  return { b: 3.912 / Math.max(V - s - r / 2, 0.3 * V), s, r, H: HAZE_H };
+}
+/** The haze's optical depth over a way L (m) long from height a0 to a1 (m), as the shaders have it (less the dip between). */
+export function hazeTau(fog, L, a0, a1) {
+  if (!fog || !(fog.b > 0)) return 0;
+  const { s, r, H } = fog, W = L <= s ? 0 : L < s + r ? (L - s) ** 2 / (2 * r) : L - s - r / 2;
+  const x = (a1 - a0) / H, ea = Math.exp(-a0 / H), avg = Math.abs(x) < 1e-3 ? ea * (1 - x / 2) : (ea - Math.exp(-a1 / H)) / x;
+  return fog.b * W * avg;
+}
 
 // ---------------------------------------------------------------- the same in JS
 // (for the tests and tools/vesper/sky-preview.mjs; metres, R the radius)

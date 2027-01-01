@@ -283,14 +283,23 @@ loading screen says why.
   cloud thins out over the last ~1.3 km (×exag) above it and where a ray meets the fine ground,
   so it wraps a slope instead of ending in a hard line. Far clouds take the same haze as the far
   ground, toward the pale horizon sky. The stars are added (never darken) and are off in the air.
-- **Visibility near the ground** (atmosphere.js, the 地面能见度 menu: 10 / 6 / 3 / 1.5 km /
-  600 m, `?vis=` in km, 10 km by default): a low haze (scale height 900 m, grey, scattering
-  mostly forward) as thick as the visibility says (extinction 3.912 / visibility at the ground).
-  It fades the ground, the sea, the clouds and the sky near the horizon into its own colour (the
-  sunlight through it, reddened at a low sun, and the sky's light), and the sun's disc with them.
-  From a few km up the sky overhead stays clear; from orbit nothing changes. The sunlight on the
-  ground loses what the haze takes on the way down and gets part of it back as softer light from
-  the whole sky, so a thick haze flattens the shadows.
+- **Visibility near the ground** (atmosphere.js, the 地面能见度 menu: 100 / 80 / 60 / 40 / 20 /
+  10 / 6 / 3 / 1.5 km / 600 m, `?vis=` in km, 10 km by default): a low haze (scale height
+  900 m, grey, scattering mostly forward). Close by there is next to none: along a way it begins
+  about an eighth of the visibility off (150 m to 4 km) and comes up to full density over twice
+  that, its extinction such that at the visibility, all told, 2% of the contrast is left
+  (`hazeFor`). It fades the far ground, the sea, the clouds and the sky near the horizon into its
+  own colour (the sunlight through it, reddened at a low sun, and the sky's light), and the sun's
+  disc with them. From a few km up the sky overhead stays clear; from orbit nothing changes. The
+  sunlight on the ground loses part of what the haze takes on the way down and gets it back as
+  softer light from the whole sky.
+- **Tiles and the haze** (terrain-tiles.js, with the morph in `TILE_VS` mirroring it): the
+  near-ground range (近地细节范围) defaults to 自动, full detail out to the visibility (10–160 km).
+  Past that the tiles coarsen as before, and everywhere the pixels a vertex may cover grow as
+  1/sqrt of the contrast the haze leaves (e^(τ/2), nothing past τ ≈ 8), while within the first
+  ~1 km they are 20% finer. At 10 km visibility that is 9% fewer tiles from the ground, 20%
+  fewer from 300 m and about half from 2 km up than before, with the finer ground close by; at
+  100 km about as many as before.
 - **Dark bands on the sea from orbit:** the windy belts' far whitecap share (2%, switched on by
   the belts' wind) had laid a pale veil over them, and the calm belts between showed as two dark
   bands across the ocean. It is now 0.4% at most, rising gently with the wind. The low sea fog

@@ -5,6 +5,7 @@
 // the globe is drawn only where no tile is (a stencil bit).
 import * as THREE from 'three';
 import { faceDir, tileIndex, unpackSnapshot, terrainField, prepareRivers, TILE_DETAIL } from './terrain-field.js';
+import { hazeTau } from './atmosphere.js';
 
 const N = 64, MIN_LEVEL = 3, MAX_LEVEL = 16, KEEP = 1200, FAR = 4000;
 const tmp = new THREE.Vector3(), sphere = new THREE.Sphere(), frustum = new THREE.Frustum(), m4 = new THREE.Matrix4();
@@ -24,6 +25,9 @@ export class TerrainTiles {
     // height): beyond it the tiles coarsen quickly (the haze takes the detail
     // there anyway), down to those as coarse as the globe's maps
     this.range = 40e3;
+    // the low haze (atmosphere.js hazeFor), if any: where it hides the ground
+    // the tiles need not hold its detail
+    this.fog = null;
     this.enabled = true; this.stats = { drawn: 0, built: 0, ms: 0 };
   }
 
@@ -114,7 +118,11 @@ export class TerrainTiles {
     const want = [], far = Math.max(FAR / R, 2 * (dc - 1)), fullTo = Math.max(this.range / R, 3 * (dc - 1));
     const spacing = (level) => Math.PI / 2 / (1 << level) / N;
     // for the morph in the tiles' vertex shader (planet-view.js): the same rule per vertex
-    if (this.material?.uniforms?.lodK) this.material.uniforms.lodK.value.set(focal, this.pixels, far, fullTo === Infinity ? 1e9 : fullTo);
+    const camAlt = (dc - 1) * R, fog = this.fog;
+    if (this.material?.uniforms?.lodK) {
+      this.material.uniforms.lodK.value.set(focal, this.pixels, far, fullTo === Infinity ? 1e9 : fullTo);
+      this.material.uniforms.lodF?.value.set(fog ? fog.b : 0, fog ? fog.s : 0, fog ? fog.r : 1, camAlt);
+    }
     const child = (n, k) => this.node(n.face, n.level + 1, 2 * n.ix + (k & 1), 2 * n.iy + (k >> 1));
     // whether a node can be seen (over the horizon, in the frustum) and how far off it is
     const look = (n, range) => {
@@ -142,6 +150,12 @@ export class TerrainTiles {
       // further off than the ground below, and all keeps the full detail)
       let px = this.pixels * Math.max(1, Math.sqrt(dist / far));
       if (dist > fullTo) px *= Math.pow(dist / fullTo, 1.5);
+      // a little finer within the first kilometre or so, where the eye is
+      const dm = dist * R, ss = THREE.MathUtils.smoothstep(dm, 400, 1500);
+      px *= 0.8 + 0.2 * ss;
+      // and the coarser the deeper in the haze: the contrast left there, e^-tau,
+      // asks for 1 / sqrt of it the pixels a vertex (nothing past some 6)
+      if (fog) px *= Math.exp(0.5 * Math.min(8, hazeTau(fog, dm, camAlt, Math.max((have || range)?.hi ?? 0, 0) * exag)));
       const need = (l) => spacing(l) / dist * focal > px;
       const prio = n.level + Math.min(0.999, dist / (spacing(n.level) * N) / 40);
       if (n.level < MIN_LEVEL) { if (need(MIN_LEVEL)) for (let k = 0; k < 4; k++) visit(child(n, k)); return; }

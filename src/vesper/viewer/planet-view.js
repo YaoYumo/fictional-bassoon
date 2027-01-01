@@ -8,7 +8,7 @@ import { faceDir } from './terrain-field.js';
 import { WATER_GLSL, WAVE_VS_GLSL, Sea, riverTexture, currentTexture } from './water.js';
 import { ZONAL_GLSL } from './clouds.js';
 import { zonal } from './clouds.js';
-import { ATMO_GLSL } from './atmosphere.js';
+import { ATMO_GLSL, HAZE_H } from './atmosphere.js';
 import { GROUND_GLSL } from './ground-detail.js';
 
 const MAPS = 'design/vesper/viewer/', SOURCE = 'design/vesper/source/';
@@ -55,7 +55,7 @@ const TILE_VS = /* glsl */`
   uniform float exag, radiusM;
   // the tiles' rule for detail (terrain-tiles.js): focal length (px), pixels a
   // vertex spacing may cover, and the distances (radii) past which it grows
-  uniform vec4 lodK; uniform vec3 camPos;
+  uniform vec4 lodK, lodF; uniform vec3 camPos;
   // the fine detail's own coordinates: metres from an origin near the camera
   // (single precision about the planet's centre holds only some 10 cm)
   uniform mat3 viewToPlanet; uniform vec3 camOffM;
@@ -76,6 +76,15 @@ const TILE_VS = /* glsl */`
       float dist = max(length(camPos - tdir * (1.0 + max(th, 0.0) / radiusM)), 2e-6);
       float lpx = lodK.y * max(1.0, sqrt(dist / lodK.z));
       if (dist > lodK.w) lpx *= pow(dist / lodK.w, 1.5);
+      // finer close by, coarser deep in the haze (terrain-tiles.js, atmosphere.js hazeTau)
+      float dm = dist * radiusM;
+      lpx *= 0.8 + 0.2 * smoothstep(400.0, 1500.0, dm);
+      if (lodF.x > 0.0) {
+        float a0 = lodF.w, a1 = max(th, 0.0) * exag, x = (a1 - a0) / ${HAZE_H.toFixed(1)}, ea = exp(-a0 / ${HAZE_H.toFixed(1)});
+        float avg = abs(x) < 1e-3 ? ea * (1.0 - 0.5 * x) : (ea - exp(-a1 / ${HAZE_H.toFixed(1)})) / x;
+        float s = lodF.y, rr = max(lodF.z, 1e-3), W = dm <= s ? 0.0 : (dm < s + rr ? (dm - s) * (dm - s) / (2.0 * rr) : dm - s - 0.5 * rr);
+        lpx *= exp(0.5 * min(8.0, lodF.x * W * avg));
+      }
       float r = (triv.w / radiusM) / dist * lodK.x / lpx;
       hM = mix(th, thp, 1.0 - smoothstep(0.5, 0.62, r));
       hM = th < 0.0 ? min(hM, -1e-3) : max(hM, 0.0);
@@ -309,7 +318,7 @@ const PLANET_FS = /* glsl */`
     // some of the sunlight and gives it back as a paler, softer light from
     // all over the sky (only from inside the air, as the haze itself is drawn)
     if (hazeB > 0.0 && inAir > 0.0) {
-      float hzS = exp(-hazeB * ATM_HB * atmChapman(radiusM / ATM_HB, max(h, 0.0) / ATM_HB, max(mu, 0.0)) * inAir);
+      float hzS = exp(-0.5 * hazeB * ATM_HB * atmChapman(radiusM / ATM_HB, max(h, 0.0) / ATM_HB, max(mu, 0.0)) * inAir);
       skyC += sunC * (1.0 - hzS) * 2.6 * smoothstep(-0.1, 0.3, mu);
       sunC *= hzS;
     }
@@ -891,7 +900,7 @@ export class PlanetView {
       habA: { value: texFromBitmap(ha.bmp, THREE.NoColorSpace) }, habB: { value: texFromBitmap(hb.bmp, THREE.NoColorSpace) },
       cloudMap: { value: seamlessClouds(cloud) }, climateMap: { value: climateTex },
       sunDir: { value: new THREE.Vector3() }, camPos: { value: new THREE.Vector3() },
-      radiusM: { value: meta.radius }, texW: { value: w }, texH: { value: h }, exag: { value: 3 }, relief: { value: 5 }, lodK: { value: new THREE.Vector4(0, 3, 1, 1e9) },
+      radiusM: { value: meta.radius }, texW: { value: w }, texH: { value: h }, exag: { value: 3 }, relief: { value: 5 }, lodK: { value: new THREE.Vector4(0, 3, 1, 1e9) }, lodF: { value: new THREE.Vector4(0, 0, 1, 0) }, hazeS: { value: new THREE.Vector2(0, 1e-3) },
       cloudShift: { value: 0 }, cloudTime: { value: 0 }, cover: { value: 1 }, cloudShadow: { value: 1 }, cloudAlt: { value: 0 }, habOn: { value: 0 },
       habMaskA: { value: new THREE.Vector3(1, 1, 1) }, habMaskB: { value: new THREE.Vector2(1, 1) },
       tint0: { value: tint('copperCoil') }, tint1: { value: tint('windHarp') }, tint2: { value: tint('tidalVane') }, tint3: { value: tint('frostWeave') }, tint4: { value: tint('saltWindow') },
@@ -927,7 +936,7 @@ export class PlanetView {
     this.tilt.add(this.air);
 
     this.starField = this.stars(); this.scene.add(this.starField);
-    this.skyUniforms = { up: { value: new THREE.Vector3(0, 1, 0) }, sunWorld: { value: this.sun }, amount: { value: 0 }, camR: { value: meta.radius }, radiusM: { value: meta.radius }, hazeB: this.uniforms.hazeB };
+    this.skyUniforms = { up: { value: new THREE.Vector3(0, 1, 0) }, sunWorld: { value: this.sun }, amount: { value: 0 }, camR: { value: meta.radius }, radiusM: { value: meta.radius }, hazeB: this.uniforms.hazeB, hazeS: this.uniforms.hazeS };
     this.sky = new THREE.Mesh(new THREE.SphereGeometry(1, 48, 24), new THREE.ShaderMaterial({ uniforms: this.skyUniforms, vertexShader: SKY_VS, fragmentShader: SKY_FS, side: THREE.BackSide, depthWrite: false, depthTest: false }));
     this.sky.renderOrder = -10; this.sky.frustumCulled = false; this.sky.visible = false; this.scene.add(this.sky);
     this.tilt.rotation.z = meta.axialTilt;

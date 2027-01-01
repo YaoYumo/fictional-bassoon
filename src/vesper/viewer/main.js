@@ -10,6 +10,7 @@ import { FloraView } from './flora-view.js';
 import { VolumeClouds } from './volume-clouds.js';
 import { TerrainTiles } from './terrain-tiles.js';
 import { DischargeArcs } from './discharge-arcs.js';
+import { hazeFor } from './atmosphere.js';
 import { FLORA } from '../flora/index.js';
 import { nameRivers } from '../rivers.js';
 
@@ -136,14 +137,23 @@ if (params.get('flow') === '1') $('opt-flow').checked = true;
 bind('opt-flow', (el) => { U.flowShow.value = el.checked ? 1 : 0; });
 if (params.get('tilepx')) { const sel = $('opt-mesh'), v = params.get('tilepx'); if (![...sel.options].some((o) => o.value === v)) sel.add(new Option(`${v} 像素一个顶点`, v)); sel.value = v; }
 bind('opt-mesh', (el) => { tiles.pixels = Number(el.value); });
+// how far one sees over the ground and the sea (atmosphere.js: the low haze,
+// next to none close by, full from some way off), and the near-ground
+// tiles with it: full detail out to the visibility ("auto"), and coarser the
+// deeper in the haze (terrain-tiles.js), so a hazier day draws fewer triangles
 if (params.get('range')) $('opt-range').value = params.get('range');
-bind('opt-range', (el) => {
-  const km = Number(el.value); tiles.range = km > 0 ? km * 1000 : Infinity;
-  $('range-note').textContent = km > 0 ? `${km} km 外的地面网格迅速变粗（那里有大气雾）。省得不多（10 km 也只少约 6% 的瓦片，因为瓦片几乎都在脚下），真正省显卡的是上面的「地面网格」。` : '一直细到地平线（和 40 km 只差 1–2% 的瓦片）。';
-});
-// how far one sees over the ground and the sea (atmosphere.js: the low haze)
 if (params.get('vis')) { const sel = $('opt-vis'), v = params.get('vis'); if (![...sel.options].some((o) => o.value === v)) sel.add(new Option(`${v} km`, v)); sel.value = v; }
-bind('opt-vis', (el) => { U.hazeB.value = 3.912 / (Number(el.value) * 1000); });
+function airAndRange() {
+  const V = Number($('opt-vis').value) * 1000, fog = hazeFor(V), rv = $('opt-range').value;
+  U.hazeB.value = fog.b; U.hazeS.value.set(fog.s, fog.r); tiles.fog = fog;
+  const km = rv === 'auto' ? Math.min(160, Math.max(10, V / 1000)) : Number(rv);
+  tiles.range = km > 0 ? km * 1000 : Infinity;
+  $('range-note').textContent = `雾从约 ${fmt(fog.s / 1000, 1)} km 处开始出现，约 ${fmt((fog.s + fog.r) / 1000, 1)} km 处达到最浓；`
+    + (rv === 'auto' ? `近地细节跟随能见度到 ${fmt(km)} km，` : km > 0 ? `近地细节到 ${fmt(km)} km，` : '近地细节不限，')
+    + '雾越深处地面网格越粗（看不见的细节不画），1 km 内略加密。能见度越低越流畅。';
+}
+bind('opt-vis', airAndRange);
+bind('opt-range', airAndRange);
 if (params.get('exag')) $('opt-exag').value = params.get('exag');
 bind('opt-exag', (el) => { planet.setExag(Number(el.value)); $('v-exag').textContent = `×${el.value}`; });
 bind('opt-cover', (el) => { U.cover.value = Number(el.value); $('v-cover').textContent = `${Math.round(el.value * 100)}%`; });

@@ -214,7 +214,7 @@ export class VolumeClouds {
     vol.wrapS = vol.wrapT = vol.wrapR = THREE.RepeatWrapping; vol.minFilter = vol.magFilter = THREE.LinearFilter;
     vol.generateMipmaps = false; vol.needsUpdate = true;
 
-    this.depthMat = new THREE.ShaderMaterial({ uniforms: { heightMap: U.heightMap, exag: U.exag, radiusM: U.radiusM, camPos: U.camPos, lodK: U.lodK }, vertexShader: planet.planet.material.vertexShader, fragmentShader: DEPTH_FS });
+    this.depthMat = new THREE.ShaderMaterial({ uniforms: { heightMap: U.heightMap, exag: U.exag, radiusM: U.radiusM, camPos: U.camPos, lodK: U.lodK, lodF: U.lodF }, vertexShader: planet.planet.material.vertexShader, fragmentShader: DEPTH_FS });
     this.depthMesh = new THREE.Mesh(planet.planet.geometry, this.depthMat);
     this.depthMesh.matrixAutoUpdate = false;
     // the near ground's tiles, drawn first, keep the globe out where they are (stencil), as on screen
@@ -225,7 +225,7 @@ export class VolumeClouds {
 
     this.marchU = {
       cloudMap: U.cloudMap, climateMap: U.climateMap, cloudShift: U.cloudShift, cloudTime: U.cloudTime, cover: U.cover,
-      depthMap: { value: null }, heightMap: U.heightMap, radiusM: U.radiusM, noiseVol: { value: vol }, invPVS: { value: new THREE.Matrix4() }, camPos: U.camPos, sunDir: U.sunDir, inAir: U.inAir, hazeB: U.hazeB,
+      depthMap: { value: null }, heightMap: U.heightMap, radiusM: U.radiusM, noiseVol: { value: vol }, invPVS: { value: new THREE.Matrix4() }, camPos: U.camPos, sunDir: U.sunDir, inAir: U.inAir, hazeB: U.hazeB, hazeS: U.hazeS,
       rBot: { value: 1 }, rTop: { value: 1.01 }, exag: U.exag, sigmaK: { value: 1 }, noiseScale: { value: 1062 / 52 }, pxRad: { value: 0.001 }, frame: { value: 0 },
       maxSteps: { value: 48 }, lightSteps: { value: 5 },
     };
