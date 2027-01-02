@@ -501,6 +501,17 @@ if (fs.existsSync(rocksFile) && fs.existsSync(shellFile)) {
       assert.ok(st.tris[1] < 0.6 * st.tris[0]);
       const uv = R.js.accessors[l1.primitives[0].attributes.TEXCOORD_0];
       assert.ok(uv.count > 0);
+      // closed: every edge (by position, across UV seams) has a face on both sides, so no hole shows
+      const acc = (i) => { const a = R.js.accessors[i], v = R.js.bufferViews[a.bufferView], n = { SCALAR: 1, VEC3: 3 }[a.type] * a.count, o = (v.byteOffset || 0) + (a.byteOffset || 0);
+        const T = { 5126: Float32Array, 5125: Uint32Array, 5123: Uint16Array }[a.componentType]; return new T(R.bin.buffer.slice(R.bin.byteOffset + o, R.bin.byteOffset + o + n * T.BYTES_PER_ELEMENT)); };
+      for (const l of [l0, l1]) {
+        const P = acc(l.primitives[0].attributes.POSITION), I = acc(l.primitives[0].indices), id = new Map(), w = [];
+        for (let i = 0; i < P.length / 3; i++) { const k = `${P[3 * i].toFixed(6)},${P[3 * i + 1].toFixed(6)},${P[3 * i + 2].toFixed(6)}`; if (!id.has(k)) id.set(k, id.size); w.push(id.get(k)); }
+        const E = new Map();
+        for (let t = 0; t < I.length; t += 3) for (let e = 0; e < 3; e++) { const a = w[I[t + e]], c = w[I[t + (e + 1) % 3]]; if (a === c) continue; const k = a < c ? a * 1e7 + c : c * 1e7 + a; E.set(k, (E.get(k) || 0) + 1); }
+        let open = 0; for (const n of E.values()) if (n === 1) open++;
+        assert.equal(open, 0, `${l.name}: ${open} open edges`);
+      }
     }
     const S = rd(shellFile), se = S.js.scenes[0].extras;
     assert.equal(se.kind, 'vesper-creature'); assert.equal(S.js.animations.length, 2); assert.equal(S.js.skins.length, 1);
@@ -516,7 +527,16 @@ if (fs.existsSync(rocksFile) && fs.existsSync(shellFile)) {
 }
 
 const tvFan = new URL('../../design/vesper/flora/tidalVane/fan.glb', import.meta.url);
-const tvFoot = new URL('../../design/vesper/flora/tidalVane/foot.glb', import.meta.url);
+const tvWhole = new URL('../../design/vesper/flora/tidalVane/whole.glb', import.meta.url);
+// one mesh's attributes out of a GLB (float accessors, tightly packed, and its indices)
+const glbMesh = (url, name) => {
+  const b = fs.readFileSync(url), jl = b.readUInt32LE(12), js = JSON.parse(b.subarray(20, 20 + jl).toString()), bin = 20 + jl + 8;
+  const acc = (i) => { const a = js.accessors[i], v = js.bufferViews[a.bufferView], n = { SCALAR: 1, VEC2: 2, VEC3: 3, VEC4: 4 }[a.type] * a.count, o = bin + (v.byteOffset || 0) + (a.byteOffset || 0);
+    const T = { 5126: Float32Array, 5125: Uint32Array, 5123: Uint16Array }[a.componentType]; return new T(b.buffer.slice(b.byteOffset + o, b.byteOffset + o + n * T.BYTES_PER_ELEMENT)); };
+  const pr = js.meshes.find((m) => m.name === name).primitives[0], out = { I: acc(pr.indices) };
+  for (const [k, i] of Object.entries(pr.attributes)) out[k] = acc(i);
+  return out;
+};
 if (fs.existsSync(tvFan)) {
   ok('潮扇 with the hand-made fan: open as modelled, folded into a pointed spindle along its ribs when the tide is out', () => {
     const fan = glbExtras(tvFan);
@@ -546,36 +566,38 @@ if (fs.existsSync(tvFan)) {
       const counts = [1, 0.5, 0].map((o) => make({ seed, fans: 3, open: o }).M.filter((m) => m.name.startsWith('Fan')).length);
       assert.ok(counts.every((c) => c === counts[0]), `${seed}: ${counts}`);
     }
-    // with the modelled holdfast and stipe (foot.glb): one under each fan, in place of the generated ones;
-    // its top (the stipe at the fan's origin) meets the fan's foot, its pad on the ground
-    const foot = glbExtras(tvFoot);
-    assert.equal(foot.kind, 'vesper-foot'); assert.ok(foot.neck > 0 && foot.min[1] < 0 && foot.lod_tris[1] < foot.lod_tris[0]);
-    for (const seed of [6120, 48, 731]) for (const o of [1, 0]) {
-      const q = makePlant('tidalVane', { parts: { fan, foot }, seed, fans: seed === 731 ? 3 : 0, open: o });
-      const nf = q.M.filter((m) => m.name.startsWith('Fan_')).length;
-      assert.ok(!q.M.some((m) => m.name === 'Holdfast' || m.name.startsWith('Stipe_')), 'no generated holdfast or stipe');
-      assert.equal(q.inst.filter((it) => it.part === 'foot').length, nf, `${seed}: a foot under each fan`);
+    // with the uploaded model whole (whole.glb): fan, stipe and holdfast one mesh, one per fan, in place of
+    // the card and the generated holdfast and stipe; its pad on the ground
+    const whole = glbExtras(tvWhole);
+    assert.equal(whole.kind, 'vesper-whole'); assert.ok(whole.neck > 0 && whole.min[1] < 0);
+    assert.ok(whole.lod_tris[0] < 0.4 * whole.source_tris && whole.lod_tris[1] < 0.4 * whole.lod_tris[0], `faces ${whole.lod_tris}`);
+    assert.ok(whole.closed_max[1] < 0.8 * whole.max[1], 'shut, it stands lower');
+    for (const seed of [6120, 48, 731]) for (const o of [1, 0.5, 0]) {
+      const q = makePlant('tidalVane', { parts: { fan, whole }, seed, fans: seed === 731 ? 3 : 0, open: o });
+      assert.ok(!q.M.some((m) => m.name === 'Holdfast' || m.name.startsWith('Stipe_') || m.name.startsWith('Fan_')), 'no generated parts but the dew');
+      const ws = q.inst.filter((it) => it.part === 'whole');
+      assert.ok(ws.length >= 1 && ws.every((it) => Math.abs(it.open - o * o * (3 - 2 * o)) < 1e-9), `${seed}/${o}: the tide on every fan`);
       assert.ok(q.bounds[1] >= 0 && q.bounds[1] < 1e-6);
-      const f1 = q.M.find((m) => m.name === 'Fan_1'), m = q.inst[0].m;
-      // the fan's foot is a sleeve round the stipe's own outline at the cut (neck_r about neck_c, in the
-      // foot's frame): in every direction it reaches past the stipe, without flaring into a skirt
-      const loc = (i) => { const d = [f1.p[i] - m[12], f1.p[i + 1] - m[13], f1.p[i + 2] - m[14]]; return [0, 1, 2].map((j) => (m[4 * j] * d[0] + m[4 * j + 1] * d[1] + m[4 * j + 2] * d[2]) / (m[4 * j] ** 2 + m[4 * j + 1] ** 2 + m[4 * j + 2] ** 2)); };
-      const L = []; for (let i = 0; i < f1.p.length; i += 3) L.push(loc(i));
-      const y0 = Math.min(...L.map((v) => v[1])), nb = 16, reach = new Array(nb).fill(-1), nr = foot.neck_r, R = foot.neck_r.length;
-      for (const v of L) if (v[1] < y0 + 0.01) {
-        const x = v[0] - foot.neck_c[0], z = v[2] - foot.neck_c[1], b = Math.min(nb - 1, Math.floor((Math.atan2(x, z) + Math.PI) / (2 * Math.PI) * nb));
-        reach[b] = Math.max(reach[b], Math.hypot(x, z));
+      for (const it of ws) {
+        const m = it.m, det = m[0] * (m[5] * m[10] - m[6] * m[9]) - m[4] * (m[1] * m[10] - m[2] * m[9]) + m[8] * (m[1] * m[6] - m[2] * m[5]);
+        assert.ok(det > 0, 'not mirrored (a reflected instance turns inside out)');
+        const padLow = m[13] + m[5] * whole.min[1];
+        assert.ok(padLow < 0 && padLow > -0.004, `${seed}/${o}: the pad ${(padLow * 1000).toFixed(1)} mm into the ground`);
       }
-      let filled = 0;
-      for (let b = 0; b < nb; b++) if (reach[b] >= 0) {
-        filled++;
-        const need = Math.max(nr[(b * 2) % R], nr[(b * 2 + 1) % R]);
-        assert.ok(reach[b] >= need * 0.98, `${seed}/${o}: the fan's foot inside the stipe (${reach[b].toFixed(4)} < ${need.toFixed(4)})`);
+    }
+    // shutting moves only the blade: the stipe and holdfast stay, and no triangle tears (every edge of the
+    // shut form within a few times its open length)
+    for (const lod of [0, 1]) {
+      const g = glbMesh(tvWhole, `whole_LOD${lod}`), P = g.POSITION, Q = g._CLOSED, I = g.I;
+      assert.equal(Q.length, P.length);
+      for (let i = 0; i < P.length; i += 3) if (P[i + 1] < 0) assert.ok(Math.hypot(Q[i] - P[i], Q[i + 1] - P[i + 1], Q[i + 2] - P[i + 2]) < 1e-6, 'the stipe stays');
+      const len = (A, a, b) => Math.hypot(A[3 * a] - A[3 * b], A[3 * a + 1] - A[3 * b + 1], A[3 * a + 2] - A[3 * b + 2]);
+      let worst = 0;
+      for (let t = 0; t < I.length; t += 3) for (let e = 0; e < 3; e++) {
+        const a = I[t + e], b = I[t + (e + 1) % 3], lo = len(P, a, b);
+        if (lo > 1e-4) worst = Math.max(worst, len(Q, a, b) / lo);
       }
-      assert.ok(filled >= 12, `${seed}/${o}: the fan's foot goes round the stipe (${filled}/${nb})`);
-      assert.ok(Math.max(...reach) < Math.max(...nr) * 1.5, `${seed}/${o}: no skirt`);
-      const padLow = m[13] + m[5] * foot.min[1];
-      assert.ok(padLow < 0 && padLow > -0.004, `${seed}/${o}: the pad ${(padLow * 1000).toFixed(1)} mm into the ground`);
+      assert.ok(worst < 6, `LOD${lod}: an edge stretched ${worst.toFixed(1)}x when shut`);
     }
     // the plain generator still works, with its own slider
     assert.ok(makePlant('tidalVane', { open: 0 }).tri > 0);

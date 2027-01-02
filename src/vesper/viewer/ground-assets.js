@@ -183,20 +183,16 @@ const skinned = new WeakMap();
 function scanSkin(m) {
   if (skinned.has(m)) return skinned.get(m);
   const k = m.clone();
-  k.side = THREE.DoubleSide;
+  k.side = THREE.FrontSide;     // the stones are closed skins (bake-ground-asset.py): no inside to show
   k.onBeforeCompile = (sh) => {
-    sh.fragmentShader = sh.fragmentShader.replace('#include <normal_fragment_begin>',
-      THREE.ShaderChunk.normal_fragment_begin.replace('float faceDirection = gl_FrontFacing ? 1.0 : - 1.0;', 'float faceDirection = 1.0;'))
-      // through a pinhole the far wall's inside shows, in the stone's own shadow: lift it to a stone tone
-      // the regolith's red dust settled on the upward faces (world up, after the normal map), thin and patchy
-      .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
+    // the regolith's red dust settled on the upward faces (world up, after the normal map), thin and patchy
+    sh.fragmentShader = sh.fragmentShader.replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
   { vec3 nW = inverseTransformDirection(normal, viewMatrix);
-    float up = smoothstep(0.35, 0.95, nW.y) * (gl_FrontFacing ? 1.0 : 0.0);
+    float up = smoothstep(0.35, 0.95, nW.y);
     float lum = dot(diffuseColor.rgb, vec3(0.3, 0.55, 0.15));
-    diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.20, 0.095, 0.05) * (0.7 + 2.0 * lum), up * 0.32); }
-  if (!gl_FrontFacing) totalEmissiveRadiance += diffuseColor.rgb * 0.5;`);
+    diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.20, 0.095, 0.05) * (0.7 + 2.0 * lum), up * 0.32); }`);
   };
-  k.customProgramCacheKey = () => 'vesper-scan-skin';
+  k.customProgramCacheKey = () => 'vesper-scan-skin-2';
   skinned.set(m, k); return k;
 }
 

@@ -135,13 +135,16 @@ export class FloraView {
       for (const [name, list] of byPart) {
         const src = parts.lods[name][lod];
         let geo = src.geometry;
-        if (list.some((it) => it.o !== undefined)) {
-          // per-instance age (霜绒毯's dry leaves): an instanced attribute on a shallow copy of the geometry
+        if (list.some((it) => it.o !== undefined || it.open !== undefined)) {
+          // per-instance values (霜绒毯's dry leaves' age, 潮扇's tide): instanced attributes on a shallow
+          // copy of the geometry
           geo = src.geometry.clone();
-          geo.setAttribute('aOld', new THREE.InstancedBufferAttribute(Float32Array.from(list, (it) => it.o ?? 0), 1));
+          if (list.some((it) => it.o !== undefined)) geo.setAttribute('aOld', new THREE.InstancedBufferAttribute(Float32Array.from(list, (it) => it.o ?? 0), 1));
+          if (list.some((it) => it.open !== undefined)) geo.setAttribute('aOpen', new THREE.InstancedBufferAttribute(Float32Array.from(list, (it) => it.open ?? 1), 1));
         }
         const inst = new THREE.InstancedMesh(geo, parts.instMats[name] || parts.mats[name], list.length);
         if (geo !== src.geometry) inst.userData.ownGeometry = true;
+        if (parts.depthMats?.[name]) inst.customDepthMaterial = parts.depthMats[name];
         const M = new THREE.Matrix4(), c = new THREE.Color();
         list.forEach((it, i) => { inst.setMatrixAt(i, M.fromArray(it.m)); inst.setColorAt(i, c.setScalar(it.c ?? 1)); });
         inst.instanceMatrix.needsUpdate = true; if (inst.instanceColor) inst.instanceColor.needsUpdate = true;

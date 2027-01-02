@@ -116,11 +116,13 @@ class GLBWriter:
         self.js['materials'].append(m)
         return len(self.js['materials']) - 1
 
-    def mesh(self, name, P, N, UV, I, material, T=None, extras=None):
+    def mesh(self, name, P, N, UV, I, material, T=None, extras=None, extra=None):
         at = {'POSITION': self._acc(P.astype(np.float32), 'VEC3', 34962, True),
               'NORMAL': self._acc(N.astype(np.float32), 'VEC3', 34962),
               'TEXCOORD_0': self._acc(UV.astype(np.float32), 'VEC2', 34962)}
         if T is not None: at['TANGENT'] = self._acc(T.astype(np.float32), 'VEC4', 34962)
+        for k, arr in (extra or {}).items():        # application attributes (names start with _)
+            at[k] = self._acc(np.asarray(arr, np.float32), {1: 'SCALAR', 2: 'VEC2', 3: 'VEC3', 4: 'VEC4'}[np.asarray(arr).shape[1]], 34962)
         idx = I.reshape(-1).astype(np.uint16 if len(P) < 65536 else np.uint32)
         prim = {'attributes': at, 'indices': self._acc(idx, 'SCALAR', 34963), 'material': material}
         self.js['meshes'].append({'name': name, 'primitives': [prim]})

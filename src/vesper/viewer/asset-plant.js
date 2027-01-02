@@ -93,6 +93,13 @@ export function loadParts(species) {
           im.alphaTest = 0.5; im.transparent = false; im.side = THREE.DoubleSide;
           drying(im);
           out.instMats[name] = im;
+        } else if (info.kind === 'vesper-whole') {
+          // a model with its shut form per vertex (潮扇): aOpen per instance blends shut -> as modelled,
+          // in the shadow pass too
+          const mat = src.clone(); mat.side = THREE.DoubleSide; fold(mat);
+          out.mats[name] = out.instMats[name] = mat;
+          const depth = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking }); fold(depth);
+          out.depthMats = { ...(out.depthMats || {}), [name]: depth };
         } else if (info.kind === 'vesper-stem') {
           // a tiling texture for the generator's tubes
           const mat = src.clone();
@@ -110,6 +117,19 @@ export function loadParts(species) {
     partCache.get(dir).catch(() => partCache.delete(dir));
   }
   return partCache.get(dir);
+}
+
+// 潮扇 shutting with the tide: each vertex between its shut place (_CLOSED, _CLOSEDN from the bake) and
+// the model's own, by aOpen (per instance; 1 = open as modelled).
+function fold(mat) {
+  mat.onBeforeCompile = (sh) => {
+    sh.vertexShader = sh.vertexShader
+      .replace('#include <common>', '#include <common>\nattribute vec3 _closed;\nattribute vec3 _closedn;\nattribute float aOpen;')
+      .replace('#include <beginnormal_vertex>', '#include <beginnormal_vertex>\n  objectNormal = normalize(mix(_closedn, objectNormal, aOpen));')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\n  transformed = mix(_closed, transformed, aOpen);');
+  };
+  mat.customProgramCacheKey = () => 'vesper-fold-' + mat.type;
+  mat.needsUpdate = true;
 }
 
 // 霜绒毯: "干坡上的旧叶灰白卷曲". aOld (0..1 per instance) curls the card toward its tip and greys it.

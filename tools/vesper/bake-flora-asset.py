@@ -24,7 +24,7 @@ from scipy.sparse.csgraph import dijkstra
 from scipy.spatial import cKDTree
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent))
-from glbio import load_mesh, image_bytes, GLBWriter  # noqa: E402
+from glbio import load_mesh, image_bytes, read_glb, GLBWriter  # noqa: E402
 
 Image.MAX_IMAGE_PIXELS = None
 ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -856,107 +856,102 @@ def fan_frame(P):
     return O, e1, e2, nrm, fan
 
 
-def clip_below(P, N, UV, I, c):
-    """Triangles below y = c, those across it clipped at it (new corners interpolated)."""
-    y = P[I][:, :, 1]; below = y < c
-    keep = I[below.all(1)]; cross = I[below.any(1) & ~below.all(1)]
-    P, N, UV = list(P), list(N), list(UV); out = [keep]
-    def mid(a, b):
-        f = (c - P[a][1]) / (P[b][1] - P[a][1])
-        P.append(P[a] + (P[b] - P[a]) * f); N.append(N[a] + (N[b] - N[a]) * f); UV.append(UV[a] + (UV[b] - UV[a]) * f)
-        return len(P) - 1
-    tris = []
-    for t in cross:
-        poly = []
-        for k in range(3):
-            a, b = t[k], t[(k + 1) % 3]
-            if P[a][1] < c: poly.append(a)
-            if (P[a][1] < c) != (P[b][1] < c): poly.append(mid(a, b))
-        for k in range(1, len(poly) - 1): tris.append([poly[0], poly[k], poly[k + 1]])
-    if tris: out.append(np.array(tris, np.int64))
-    return np.array(P), norm(np.array(N)), np.array(UV), np.vstack(out)
+def tv_closed(q, F, neck):
+    """潮扇 shut (the tide out): where each point of the open fan (fan frame, model units) goes in the
+    atlas's spindle, as the generator's modelFan folds its card at open = 0: the blade gathered round
+    the stipe's axis like a shut umbrella, coming to a point, pleated along the modelled ribs. A point
+    keeps its height off the blade's mid-surface (so the blade keeps its thickness). Near the fan's
+    origin the fold fades out (at v < 0.15) and the stipe and holdfast below do not move, so the mesh
+    stays one piece at every tide."""
+    amin, amax = F['amin'], F['amax']; span = amax - amin
+    RL = np.array(F['rib_len']); meanRib = RL.mean(); Rc = 0.78 * meanRib; rb = neck
+    x, y, h = q[:, 0], q[:, 1], q[:, 2]
+    a = np.arctan2(x, y); r = np.hypot(x, y)
+    u = np.clip((a - amin) / span, 0, 1)
+    rl = np.interp(u * (len(RL) - 1), np.arange(len(RL)), RL); v = np.clip(r / rl, 0, 1.2)
+    vc = np.clip(v, 0, 1)
+    # the blade's mid-surface height off the plane (the fan bake's grid)
+    hc, hr, hv = F['h']['cols'], F['h']['rows'], np.array(F['h']['v']).reshape(F['h']['rows'], F['h']['cols'])
+    hmid = ndimage.map_coordinates(hv, [vc * (hr - 1), u * (hc - 1)], order=1, mode='nearest')
+    # where u sits between the modelled ribs at v: +1 on a rib (a crest), -1 halfway; and the gap
+    RV = np.array(F['ribs']['v']); RU = np.array(F['ribs']['u'])       # RU[rib][row]
+    yy = np.clip((vc - RV[0]) / (RV[-1] - RV[0]), 0, 1) * (len(RV) - 1); j = np.minimum(len(RV) - 2, np.floor(yy).astype(int)); fy = yy - j
+    rs = RU[:, j] * (1 - fy) + RU[:, j + 1] * fy                        # (ribs, points)
+    gap0 = (rs[-1] - rs[0]) / max(1, len(RU) - 1)
+    k_ = np.sum(rs <= u[None, :], 0) - 1
+    inside = (k_ >= 0) & (k_ < len(RU) - 1)
+    lo = np.where(inside, rs[np.clip(k_, 0, len(RU) - 1), np.arange(len(u))], 0)
+    hi = np.where(inside, rs[np.clip(k_ + 1, 0, len(RU) - 1), np.arange(len(u))], 1)
+    below = k_ < 0; above = k_ >= len(RU) - 1
+    lo = np.where(below, rs[0] - gap0 * np.ceil((rs[0] - u) / gap0), lo); hi = np.where(below, lo + gap0, hi)
+    lo = np.where(above, rs[-1] + gap0 * np.floor((u - rs[-1]) / gap0), lo); hi = np.where(above, lo + gap0, hi)
+    t = (u - lo) / np.maximum(1e-6, hi - lo); tri = 4 * np.abs(t - 0.5) - 1; gap = hi - lo
+    sm = lambda e0, e1, z: (lambda c: c * c * (3 - 2 * c))(np.clip((z - e0) / (e1 - e0), 0, 1))
+    psi = (u - 0.5) * 2 * np.pi * 0.94
+    girth = rb * (1 - vc) ** 3 + Rc * 0.15 * np.sin(np.pi * vc ** 0.8) ** 0.9
+    radial = np.stack([np.sin(psi), np.zeros_like(psi), np.cos(psi)], 1)
+    rr = rb + vc * (Rc - rb)
+    seg = rr * gap * span / 2 * sm(0, 0.2, vc)
+    fold = np.clip(2 * np.pi * 0.94 * girth / np.maximum(1e-6, rr * span), 0, 0.985)
+    depth = tri * seg * np.sqrt(1 - fold * fold) * 0.5
+    hoff = np.clip(h - hmid, -0.02 * meanRib, 0.02 * meanRib)
+    pc = np.stack([np.zeros_like(v), Rc * 1.05 * vc, np.zeros_like(v)], 1) + radial * (girth + depth + hoff)[:, None]
+    w = sm(0.0, 0.15, v) * sm(0.0, 0.03 * meanRib, y)
+    return q + (pc - q) * w[:, None]
 
 
-def bake_foot(src, out, overlap=0.004, lods=(0.45, 0.14), TS=1024):
-    """潮扇's holdfast and the stipe up to the fan's origin, as modelled: the red-brown pad gripping the
-    rock, and the stipe rising out of it. Kept as a mesh (simplified by meshoptimizer), in the fan's
-    frame (x along e1, y along e2, z along n, the origin at the fan's origin), so the generator puts it
-    under each fan with the fan's own transform. The source atlas is kept at TS with everything outside
-    the foot's charts filled from their edges (smaller, and no dark seams)."""
+def bake_whole(src, out, fan_glb, ratio=(0.32, 0.1), TS=1024):
+    """潮扇 as uploaded, whole: the fan, the stipe and the holdfast in one mesh (no cut, so no joint to
+    break), simplified by meshoptimizer (LOD0 about a third of the 22.9k triangles, LOD1 a tenth), in
+    the fan's frame (x along e1, y along e2, z along n, origin at the fan's origin; model units). Each
+    vertex also carries where it goes when the fan shuts (_CLOSED, _CLOSEDN: see tv_closed): the viewer
+    blends the two by the tide (open), so the open form is exactly the model's."""
     import subprocess
-    from PIL import ImageDraw
     m = load_mesh(src); P, Nv, UV, I = m['P'], m['N'], m['UV'], m['I']
     H = float(P[:, 1].max())
     O, e1, e2, nrm, _ = fan_frame(P)
-    # the neck: the stipe's radius at the origin (the fan's closed sleeve starts from a ring this size)
-    R = np.stack([e1, e2, nrm])                                            # rows: model -> fan frame
-    q = (P - O) @ R.T
+    R = np.stack([e1, e2, nrm]); q = (P - O) @ R.T; Nf = norm(Nv @ R.T)
     slab = np.abs(q[:, 1]) < 0.01 * H
     neck = float(np.median(np.hypot(q[slab, 0], q[slab, 2])))
-    # everything below the origin (just past it, inside the fan's sleeve): the holdfast and the whole
-    # stipe. The fan's blade only starts above (cut higher, it shows as shards).
-    # cut clean at y = overlap·H: triangles across it are clipped (the part below kept, its corners
-    # interpolated), so the stipe ends in a level edge inside the fan's sleeve
-    Nf0 = norm(Nv @ R.T); cut = overlap * H
-    q, Nf0, UV, If = clip_below(q, Nf0, UV, I, cut)
-    Nv = Nf0 @ R                                                           # (back to model axes for the common path below)
-    # the stipe's cross-section at the origin: a fat, kidney-shaped column, not round and not centred
-    # on the fan's origin (where the ribs meet, on its side). The fan's sleeve starts as this ellipse.
-    # its outline over the band the fan's sleeve covers (from a little below the origin to the cut):
-    # the centre, and the farthest reach in 32 directions round it (the sleeve follows this outline)
-    A_, B_, C_ = q[If[:, 0]], q[If[:, 1]], q[If[:, 2]]; seg = []
-    for yc in np.linspace(-0.02 * H, 0.9 * cut, 7):
-        for p1, p2 in ((A_, B_), (B_, C_), (C_, A_)):
-            cr = (p1[:, 1] < yc) != (p2[:, 1] < yc)
-            f = (yc - p1[cr, 1]) / (p2[cr, 1] - p1[cr, 1]); seg.append(p1[cr] + (p2[cr] - p1[cr]) * f[:, None])
-    seg = np.vstack(seg); seg = seg[np.hypot(seg[:, 0], seg[:, 2]) < 0.15 * H]
-    lo_s, hi_s = seg.min(0), seg.max(0)
-    neck_c = [float((lo_s[0] + hi_s[0]) / 2), float((lo_s[2] + hi_s[2]) / 2)]
-    neck_ab = [float((hi_s[0] - lo_s[0]) / 2), float((hi_s[2] - lo_s[2]) / 2)]
-    ang = np.arctan2(seg[:, 0] - neck_c[0], seg[:, 2] - neck_c[1]); rr_ = np.hypot(seg[:, 0] - neck_c[0], seg[:, 2] - neck_c[1])
-    nb_ = 32; bins = ((ang + np.pi) / (2 * np.pi) * nb_).astype(int) % nb_
-    outline = np.zeros(nb_); np.maximum.at(outline, bins, rr_)
-    outline = np.maximum(outline, np.roll(outline, 1)); outline = np.maximum(outline, np.roll(outline, -1))   # a little round
-    print(f'  stipe at the origin: centre {np.round(neck_c, 4)} from it, half-widths {np.round(neck_ab, 4)}, reach {outline.min():.4f}..{outline.max():.4f}')
-    Nf = norm(Nv @ R.T)
-    used = np.unique(If); remap = -np.ones(len(q), np.int64); remap[used] = np.arange(len(used))
-    Pq, Nq, UVq, Iq = q[used], Nf[used], UV[used], remap[If]
+    F = read_glb(fan_glb)[0]['scenes'][0]['extras']
     g = GLBWriter()
-    # textures: the foot's charts, grown, and the rest bled from them
-    mask = Image.new('L', (TS, TS), 0); d = ImageDraw.Draw(mask)
-    for t in UVq[Iq] * TS: d.polygon([tuple(x_) for x_ in t], fill=255)
-    cov = ndimage.binary_dilation(np.asarray(mask) > 0, iterations=3)
-    imgs = {}
-    for slot in ('baseColorTexture', 'normal', 'metallicRoughnessTexture'):
-        arr = np.asarray(tex_image(m, slot).convert('RGB').resize((TS, TS), Image.LANCZOS), np.float32) / 255
-        imgs[slot] = (np.clip(fill_empty(arr, cov), 0, 1) * 255 + 0.5).astype(np.uint8)
-    tb = g.image(enc_jpg(imgs['baseColorTexture'], 92), 'image/jpeg', 'foot_basecolor')
-    tn = g.image(enc_jpg(imgs['normal'], 94), 'image/jpeg', 'foot_normal')
-    tr = g.image(enc_jpg(imgs['metallicRoughnessTexture'], 92), 'image/jpeg', 'foot_mr')
+    imgs = {s_: np.asarray(tex_image(m, s_).convert('RGB').resize((TS, TS), Image.LANCZOS)) for s_ in ('baseColorTexture', 'normal', 'metallicRoughnessTexture')}
+    tb = g.image(enc_jpg(imgs['baseColorTexture'], 92), 'image/jpeg', 'tidalvane_basecolor')
+    tn = g.image(enc_jpg(imgs['normal'], 94), 'image/jpeg', 'tidalvane_normal')
+    tr = g.image(enc_jpg(imgs['metallicRoughnessTexture'], 92), 'image/jpeg', 'tidalvane_mr')
     pbr = (m['material'] or {}).get('pbrMetallicRoughness', {})
-    mat = g.material({'name': 'foot', 'doubleSided': False,
+    mat = g.material({'name': 'tidalvane', 'doubleSided': True,
                       'pbrMetallicRoughness': {'baseColorTexture': {'index': tb}, 'metallicRoughnessTexture': {'index': tr},
                                                'metallicFactor': pbr.get('metallicFactor', 1.0), 'roughnessFactor': pbr.get('roughnessFactor', 1.0)},
                       'normalTexture': {'index': tn}})
-    tris = []
-    for lod, ratio in enumerate(lods):
-        req = json.dumps({'P': Pq.astype(np.float32).ravel().tolist(), 'I': Iq.ravel().tolist(), 'ratio': ratio, 'error': 0.05})
+    tris, box = [], []
+    for lod, rt in enumerate(ratio):
+        req = json.dumps({'P': q.astype(np.float32).ravel().tolist(), 'I': I.ravel().tolist(), 'ratio': rt, 'error': 0.05})
         res = json.loads(subprocess.run(['node', str(pathlib.Path(__file__).parent / 'meshopt-simplify.mjs')], input=req,
                                         capture_output=True, text=True, check=True, cwd=ROOT).stdout)
         I2 = np.array(res['I'], np.int64).reshape(-1, 3)
-        u2 = np.unique(I2); rm_ = -np.ones(len(Pq), np.int64); rm_[u2] = np.arange(len(u2))
-        g.mesh(f'foot_LOD{lod}', Pq[u2], Nq[u2], UVq[u2], rm_[I2], mat)
-        tris.append(len(I2))
-    lo, hi = Pq.min(0), Pq.max(0)
+        u2 = np.unique(I2); rm_ = -np.ones(len(q), np.int64); rm_[u2] = np.arange(len(u2)); I2 = rm_[I2]
+        Pq, Nq, UVq = q[u2], Nf[u2], UV[u2]
+        Pc = tv_closed(Pq, F, neck)
+        # the shut form's normals: the open normal turned as the surface about it turned (per face,
+        # averaged), so the smooth/hard look of the model carries over
+        fo = np.cross(Pq[I2[:, 1]] - Pq[I2[:, 0]], Pq[I2[:, 2]] - Pq[I2[:, 0]])
+        fc = np.cross(Pc[I2[:, 1]] - Pc[I2[:, 0]], Pc[I2[:, 2]] - Pc[I2[:, 0]])
+        ac = np.zeros_like(Pq); ao = np.zeros_like(Pq)
+        for k in range(3): np.add.at(ac, I2[:, k], fc); np.add.at(ao, I2[:, k], fo)
+        ac, ao = norm(ac), norm(ao)
+        Nc = norm(Nq + (ac - ao))
+        g.mesh(f'whole_LOD{lod}', Pq, Nq, UVq, I2, mat,
+               extra={'_CLOSED': Pc.astype(np.float32), '_CLOSEDN': Nc.astype(np.float32)})
+        tris.append(len(I2)); box.append((Pq.min(0), Pq.max(0), Pc.min(0), Pc.max(0)))
+    lo, hi, clo, chi = box[0]
     g.write(out, extras={
-        'kind': 'vesper-foot', 'source_tris': int(len(If)), 'lod_tris': tris, 'neck': round(neck, 5),
-        'neck_c': [round(x_, 5) for x_ in neck_c], 'neck_ab': [round(x_, 5) for x_ in neck_ab],   # the stipe's section at the origin (x, z)
-        'neck_r': [round(float(x_), 5) for x_ in outline],   # its reach round neck_c, 32 directions: angle atan2(x, z) from -pi
-        'min': lo.round(5).tolist(), 'max': hi.round(5).tolist(),
+        'kind': 'vesper-whole', 'source_tris': int(len(I)), 'lod_tris': tris, 'neck': round(neck, 5), 'height': round(H, 5),
+        'min': lo.round(5).tolist(), 'max': hi.round(5).tolist(), 'closed_min': clo.round(5).tolist(), 'closed_max': chi.round(5).tolist(),
         'frame': 'the fan\'s (fan.glb extras): x along e1, y along e2, z along n, origin at the fan\'s origin; model units',
-        'mesh': 'foot_LOD*: the holdfast and the stipe up to the fan\'s origin'})
-    print(f'foot: {len(If)} tris -> LOD0 {tris[0]}, LOD1 {tris[1]}; neck {neck:.4f}; y {lo[1]:.3f}..{hi[1]:.3f}; '
-          f'footprint {hi[0] - lo[0]:.3f} x {hi[2] - lo[2]:.3f}; {out.stat().st_size / 1e6:.2f} MB')
+        'mesh': 'whole_LOD*: fan, stipe and holdfast as modelled (open); _CLOSED / _CLOSEDN: the same vertices shut'})
+    print(f'whole: {len(I)} tris -> LOD0 {tris[0]}, LOD1 {tris[1]}; neck {neck:.4f}; open y {lo[1]:.3f}..{hi[1]:.3f}, '
+          f'shut y {clo[1]:.3f}..{chi[1]:.3f}; {out.stat().st_size / 1e6:.2f} MB')
 
 
 def bake_fan(src, out, TW=1024, TH=512, SS=2, grid=((36, 14), (14, 6)), HC=(33, 17)):
@@ -1117,8 +1112,8 @@ PLANTS = {
     # 盐窗囊: one pod, instanced by the generator (the taproot, crust and shed leaves stay generated)
     'saltWindow': {'pod': {}},
     # 霜绒毯: one spoon leaf (instanced in the rosettes) and a stolon segment (the texture of the generated runners)
-    # 潮扇: the fan, which the generator folds, and the modelled holdfast and stipe under it
-    'tidalVane': {'fan': {}, 'foot': {}},
+    # 潮扇: the fan's measurements (and card), and the model whole with its shut form
+    'tidalVane': {'fan': {}, 'whole': {}},
     'frostWeave': {'leaf': {'curve': 'plane', 'base_end': '-x', 'TW': 512, 'TH': 1024, 'rows': (10, 4), 'cols': (6, 3)}, 'stem': {}},
 }
 
@@ -1127,7 +1122,7 @@ if __name__ == '__main__':
     ap = argparse.ArgumentParser()
     ap.add_argument('id')
     ap.add_argument('--out', default=None)
-    ap.add_argument('--only', choices=['leaf', 'trunk', 'shape', 'pod', 'stem', 'fan', 'foot'], default=None)
+    ap.add_argument('--only', choices=['leaf', 'trunk', 'shape', 'pod', 'stem', 'fan', 'whole'], default=None)
     a = ap.parse_args()
     src = ROOT / 'design/vesper/flora-src' / a.id
     out = pathlib.Path(a.out) if a.out else ROOT / 'design/vesper/flora' / a.id
@@ -1139,4 +1134,4 @@ if __name__ == '__main__':
     if 'pod' in plan and a.only in (None, 'pod'): bake_pod(src / 'pod.glb', out / 'pod.glb', **plan['pod'])
     if 'stem' in plan and a.only in (None, 'stem'): bake_stem(src / 'stem.glb', out / 'stem.glb', **plan['stem'])
     if 'fan' in plan and a.only in (None, 'fan'): bake_fan(src / 'fan.glb', out / 'fan.glb', **plan['fan'])
-    if 'foot' in plan and a.only in (None, 'foot'): bake_foot(src / 'fan.glb', out / 'foot.glb', **plan['foot'])
+    if 'whole' in plan and a.only in (None, 'whole'): bake_whole(src / 'fan.glb', out / 'whole.glb', out / 'fan.glb', **plan['whole'])

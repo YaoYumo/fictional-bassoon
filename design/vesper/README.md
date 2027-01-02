@@ -161,20 +161,18 @@ The first one is 风梳木 (`windHarp`).
     - in between, the two blend and the pleats deepen.
 
     The size is the open form's, so closed it stands lower. The dew stays generated.
-    **The holdfast and stipe are the model's** (`tidalVane/foot.glb`, 1851 / 575 triangles): the
-    red-brown pad and the stipe up to the fan's origin, cut from the same upload. Everything below the
-    origin is kept, and triangles crossing the cut (0.4% of the height above it) are clipped cleanly
-    (`clip_below`), so the stipe keeps its full section and never shows as strands. It is stored in
-    the fan's frame (x along e1, y along e2, z along n; `bake_foot`, which shares `fan_frame` with
-    `bake_fan`), so one copy goes under each fan with that fan's own transform, the pad a little sunk
-    into the ground. The stipe there is not round but a wide, off-centre kidney shape (about 13 × 7 cm
-    in model units), so the extras carry its outline: `neck_c` (centre), `neck_ab` (half-widths) and
-    `neck_r` (its reach in 32 directions round the centre). The fan's bottom 13% blends into a sleeve
-    that follows that outline, a little wider (×1.08 + 2% of the fan), so the stipe is inside it
-    all the way round, with no gap and no skirt.
-    Without foot.glb, the generated holdfast and `Stipe_n` come back. Right at the foot the fan is always the closed sleeve round
-    the stipe's top, opening out above it, so there is no break at the joint at any tide. The bake
-    keeps the card solid below 10% of its height (the modelled foot narrows to nothing there).
+    **The plant drawn is the uploaded model, whole** (`tidalVane/whole.glb`, `bake_whole`): fan, stipe
+    and holdfast in one mesh, nothing cut, so there is no joint to break. meshoptimizer takes it from
+    22,901 triangles to 7,326 (LOD0) / 2,288 (LOD1), 1.2 MB, in the fan's frame (x along e1, y along e2,
+    z along n, origin at the fan's origin). Each vertex also carries its place in the shut spindle
+    (`_CLOSED`, `_CLOSEDN`; `tv_closed` is the same fold as the generator's card at open = 0). The fold
+    fades out near the fan's origin, and the stipe and holdfast below it do not move. The viewer's
+    material (`fold` in asset-plant.js, on its shadow pass too) blends the two by a per-instance
+    `aOpen`, so at 1 the fan is exactly the model. One copy goes on each fan's place with that fan's
+    transform (never mirrored: a reflection would turn it inside out), the pad a little sunk. The
+    generated fan shape still decides the extra fans' places, the height and the dew, which sits on
+    the blade as drawn (shut and open blended the same way) and keeps off its edges. Without
+    whole.glb, the card (`fan.glb`) on the generated holdfast and stipe comes back.
   - **风梳木 leaf forms** (风梳木叶片.png): a tree carries one form. 叶片形态 (`form`): 0 picks it
     from the seed (`formOf`; the preset seeds show each twice, 4410 keeps the straps), 1 single
     straps, 2 pinnate, 3 weeping. A pinnate frond is a generated arched midrib with narrow strap
@@ -216,27 +214,24 @@ toggles) and `flora.show(id)` hands them to their own `build`.
   (`rockNN_LOD0` / `_LOD1`, about 87k / 27k triangles in all, 6 MB), foot on y = 0 and centred, one
   shared 2K basecolor + normal. By default a seeded scatter of 28 (12 of the shapes, the bigger ones
   rarer, half sunk, nestled, none through another); 陈列全部 21 块 lays them all out in rows.
-  The bake cleans the tripo scan, which has inward faces, inner sheets and pinholes:
-  1. `clean_scan`: a voxel inside/outside test turns inward faces round and drops inner sheets;
-  2. `weld` (a KD-tree, 1e-5) joins the split vertices;
-  3. `fill_holes`: small boundary loops (up to 12 edges; figure-eights split) are fanned shut with
-     new vertices carrying one uv from the face beside them. A fan across a big hole would cut
-     straight through the stone's curve;
-  4. all normals become the smooth welded ones, pointing out;
-  5. `patch_holes`: the rest of the holes have rims that run through non-manifold tangles, so no walk
-     closes them. Instead the stone's closed skin is rebuilt from voxels (closed by 3 voxels, filled,
-     opened back, then marching cubes). Of it, only the triangles near an open edge of the scan and
-     more than 1.1 voxel off it are kept (the rebuilt skin stands about 0.7 voxel proud everywhere):
-     these are lids over the holes, taking the nearest texel and the outward normal;
-  6. where the skin folds back on itself, the smooth normal turns against some faces (dark wedges).
-     Those corners get their own vertex with the face's normal;
-  7. LOD1 is simplified by meshoptimizer (`tools/vesper/meshopt-simplify.mjs`; quadric
-     decimation tore holes);
-  8. the textures' UV gutters are bled so that no chart edge samples black.
+  **Each stone is a closed skin rebuilt from the scan** (`skin` in bake-ground-asset.py). Patching
+  the tripo scan's holes always left slits, and many of its openings are 8–12 voxels wide, so the
+  3-voxel lids never sealed them. Instead:
+  1. `clean_scan` turns inward faces round and drops inner sheets;
+  2. the scan is voxelised (200 across the stone), closed by as few voxels as seal it (3 to 36, found
+     per stone), filled and opened back. Marching cubes gives a closed, outward surface, and each
+     vertex is pulled along its normal onto the nearest point of the scan (over a hole there is none
+     near, and the skin bridges it);
+  3. meshoptimizer brings it to about the scan's triangle count (at least 2,500), and collapsed fins
+     are removed;
+  4. one xatlas atlas for all 21 stones (2K). Every texel finds the nearest point of the scan and
+     takes its colour, and its normal map as three.js draws it (derivative tangents: T, B the
+     surface gradients of u and v, green flipped), re-expressed in the skin's own frame. Where the
+     skin bridges a hole (0–1.6% of a stone's texels) it keeps its own normal;
+  5. LOD1 is about 30% (meshoptimizer, seams kept).
 
-  For any slit still left, the rock material (`scanSkin`) is double-sided and
-  keeps the outward normal on back faces, lifting them to a stone tone, so those show as rock, not
-  as dark flecks.
+  Every edge of LOD0 and LOD1 has a face on both sides (the test checks), so the material is
+  single-sided again.
 
   Colour: the scan is a neutral grey (mean linear 0.10 / 0.08 / 0.07); Vesper's ground is an iron
   regolith. Each placed stone is tinted per instance, following the same rule as the terrain's drawn
