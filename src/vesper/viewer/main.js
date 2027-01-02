@@ -14,6 +14,7 @@ import { DischargeArcs } from './discharge-arcs.js';
 import { hazeFor } from './atmosphere.js';
 import { FLORA } from '../flora/index.js';
 import { nameRivers } from '../rivers.js';
+import { SurfaceScatter } from './surface-scatter.js';
 
 const $ = (id) => document.getElementById(id);
 const fmt = (n, d = 0) => n.toLocaleString('zh-CN', { maximumFractionDigits: d, minimumFractionDigits: d });
@@ -60,12 +61,17 @@ try {
 const arcs = new DischargeArcs(planet, tiles, { centre: planet.uniforms.saltCentre.value, radius: 0.2, demo: params.get('arcs') === 'demo', hold: params.get('arcs') === 'hold' });
 if (params.get('arcs') === '0') arcs.enabled = false;
 // the camera may come down to a few tens of metres over the ground under it
-orbit.minAlt = 25 / planet.meta.radius;
+orbit.minAlt = 4 / planet.meta.radius;   // (down among the plants and stones: surface-scatter.js)
 orbit.surface = () => planet.ground ?? 1;
 $('loading-text').textContent = '生成云体噪声…';
 await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
 const vol = new VolumeClouds(renderer, planet);
-window.vesper = { planet, vol, tiles, orbit, arcs, flora, plantOrbit, THREE };   // for poking at from the console
+// the plants, stones and creatures on the ground close by (surface-scatter.js)
+const scatter = new SurfaceScatter(planet, tiles, flora);
+scatter.start().catch((e) => console.warn('surface assets unavailable', e.message));
+if (params.get('assets') === '0') { scatter.enabled = false; $('opt-assets').checked = false; }
+$('opt-assets').addEventListener('input', (e) => { scatter.enabled = e.target.checked; });
+window.vesper = { planet, vol, tiles, orbit, arcs, flora, plantOrbit, scatter, THREE };   // for poking at from the console
 $('loading-text').textContent = '编译着色器…';
 const meta = planet.meta;
 $('facts').textContent = [
@@ -162,8 +168,8 @@ bind('opt-exag', (el) => { planet.setExag(Number(el.value)); $('v-exag').textCon
 bind('opt-cover', (el) => { U.cover.value = Number(el.value); $('v-cover').textContent = `${Math.round(el.value * 100)}%`; });
 bind('opt-relief', (el) => { U.relief.value = Number(el.value); $('v-relief').textContent = el.value; });
 bind('opt-sun', (el) => setSun(Number(el.value)));
-const habMask = {};
-for (const s of meta.species) {
+const habMask = {}, mapped = [...meta.species, ...(meta.fauna || [])];
+for (const s of mapped) {
   habMask[s.id] = true;
   const row = document.createElement('label'); row.className = 'row';
   row.innerHTML = `<input type="checkbox" checked data-id="${s.id}" /><i class="sw" style="background:${TINTS[s.id]}"></i><span class="nm">${s.zh}</span> <span class="note">${s.en}</span>`;
@@ -174,7 +180,7 @@ function applyHab() {
   for (const el of $('hab-list').querySelectorAll('input')) { habMask[el.dataset.id] = el.checked; el.disabled = !on; }
   U.habOn.value = on ? 1 : 0;
   U.habMaskA.value.set(+habMask.copperCoil, +habMask.windHarp, +habMask.tidalVane);
-  U.habMaskB.value.set(+habMask.frostWeave, +habMask.saltWindow);
+  U.habMaskB.value.set(+habMask.frostWeave, +habMask.saltWindow, +(habMask.shellback ?? 1));
 }
 $('opt-hab').addEventListener('input', applyHab); $('hab-list').addEventListener('input', applyHab); applyHab();
 
@@ -186,11 +192,11 @@ function showReadout(dir, landmark = null) {
   s.height = tiles.heightAt(dir);
   U.pick.value.copy(dir); U.pickOn.value = 1;
   const ground = s.height >= 0 ? `海拔 <b>${fmt(Math.round(s.height))} m</b>` : `水深 <b>${fmt(Math.round(-s.height))} m</b>`;
-  const top = Object.entries(s.habitat).sort((a, b) => b[1] - a[1])[0];
+  const top = Object.entries(s.habitat).filter(([id]) => FLORA[id]).sort((a, b) => b[1] - a[1])[0];
   el.innerHTML = `${landmark ? `<div><b>${landmark.name}</b> <span class="note">${landmark.note}</span></div>` : ''}
     <div class="coord">${lonLat(s.lon, s.lat)} · ${ground}</div>
-    <h2 style="margin:8px 0 4px; font-size:12px; color:var(--dim)">这一格的植物密度</h2>
-    ${meta.species.map((sp) => `<div class="bar"><span class="nm">${sp.zh}</span><div class="track"><div class="fill" style="width:${Math.round(s.habitat[sp.id] * 100)}%; background:${TINTS[sp.id]}"></div></div><span class="note">${fmt(s.habitat[sp.id] * 100)}%</span></div>`).join('')}
+    <h2 style="margin:8px 0 4px; font-size:12px; color:var(--dim)">这一格的植物与生物密度</h2>
+    ${mapped.filter((sp) => s.habitat[sp.id] !== undefined).map((sp) => `<div class="bar"><span class="nm">${sp.zh}</span><div class="track"><div class="fill" style="width:${Math.round(s.habitat[sp.id] * 100)}%; background:${TINTS[sp.id]}"></div></div><span class="note">${fmt(s.habitat[sp.id] * 100)}%</span></div>`).join('')}
     ${top[1] > 0.04 ? `<button class="btn" id="see-plant" style="margin-top:8px">看看 ${FLORA[top[0]].zh} →</button>` : '<p class="note" style="margin:6px 0 0">这里没有五种植物里的任何一种。</p>'}`;
   el.style.display = 'block';
   $('see-plant')?.addEventListener('click', () => { setMode('flora'); selectSpecies(top[0]); });
@@ -326,8 +332,8 @@ function groundUnder() {
   const d = under.length(); under.normalize();
   const alt = Math.max(d - (planet.ground ?? 1), 1e-6) * meta.radius;
   if (lastUnder && lastUnder.dir.distanceToSquared(under) < 1e-14 && Math.abs(lastUnder.alt / alt - 1) < 0.5) return;
-  const h = Math.max(0, tiles.heightAt(under, Math.max(1, alt * 0.05)));
-  planet.ground = 1 + h * planet.uniforms.exag.value / meta.radius;
+  const h = Math.max(0, tiles.drawnHeight(under, Math.max(0.5, alt * 0.05), planet.uniforms.exag.value));
+  planet.ground = 1 + h / meta.radius;
   lastUnder = { dir: under.clone(), alt };
 }
 // Labels sit on the ground as drawn (exaggerated), a little above it, and
@@ -377,6 +383,7 @@ renderer.setAnimationLoop(() => {
     U.hazeS.value.w = ((planet.ground ?? 1) - 1) * meta.radius;   // the ground haze lies on the ground under the eye
     tiles.update(planet.camera, planet.uniforms.exag.value, renderer.getDrawingBufferSize(size).y);
     arcs.update(dt);
+    scatter.update(dt, U.camPos.value, planet.ground ?? 1, U.exag.value);
     renderer.shadowMap.enabled = false;
     // the flat deck hands over to the volume as the camera comes in
     const va = volAmount();

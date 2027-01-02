@@ -44,6 +44,21 @@ Everything here runs on the CPU and is checked in node. The game renderer is not
   | 潮扇 | intertidal basalt |
   | 霜绒毯 | snow line and melt runnels |
   | 盐窗囊 | cracks in the salt crust |
+  | 叠甲兽 (fauna) | sunny stony shores beside warm water, away from river mouths |
+
+  Over these rules sits the climate (`src/vesper/climate.js`):
+  - **Sun:** the year's mean sunlight for tilt 0.33, on the ground's own face. A slope
+    facing the equator gets more, one facing the pole less (1.00 at the equator, 0.54 at
+    60°, 0.33 at the pole). 盐窗囊 and 叠甲兽 want full sun. 铜卷叶 burns in it and keeps
+    to shaded faces. 霜绒毯 holds on longest on faces turned from the sun.
+  - **Currents** (`currents.png`): water running poleward is warm and water running toward
+    the equator is cold. Cold water also wells up on the eastern shores of the oceans in the
+    trades (the Canary, Benguela and Humboldt pattern). Where a cold current meets an onshore
+    wind, sea fog rolls in, which feeds 风梳木. A warm current brings moist air and rain to the
+    windward coast. 潮扇 is fed by strong, cold, nutrient-rich water, and 叠甲兽 keeps to warm.
+  - **Humidity:** the landform's moisture, plus the warm current's rain and the fog.
+
+  The game has no currents map, so it runs without sea fog and its humidity is the ground's own.
 
   `scale` is the sample footprint in metres. Use 0 for scatter. For a map, pass the cell size:
   the tide bands are only metres wide, so they count as present when the ground in the cell
@@ -388,6 +403,16 @@ loading screen says why.
     - The mouth: off it the river's water runs on into the sea as its plume, as muddy as the
       river (the same colour and the same murk) where it leaves and thinning as the jet slows
       and spreads, its edge soft and a little ragged, so the river fades into the sea.
+    - The estuary follows the game's own ocean (`ocean-wgsl.js`). There is one freshness field
+      for river and sea (terrain-field.js `freshAt`, the tile attribute `tfresh`), so the two waters
+      never meet at a seam:
+      - the silt and murk rise with it;
+      - the shore's swash and the wind's chop die away with it (`calmed`);
+      - the red beach sand gives way to the river's mud.
+      The landform's channel maze at a mouth (mud islands and levees a few decimetres high, each
+      drawing its own shore) is drowned. Within about 1.4 half-widths of the course, low ground in
+      the estuary is lowered to 1.2 m under water, so the mouth is one open body of water. The water
+      there is murkier and the bed shows less.
   - River markers (the 河流标记 checkbox): each river has a name label, which sits halfway along
     the river from orbit and on the nearest stretch below ~265 km. Within ~1,270 km there are also
     labels for its source and its mouth. Clicking one shows its length and both ends. The course
@@ -522,8 +547,24 @@ loading screen says why.
   - lightning in the southern storm belt's thick cloud (−30° to −62°), seen on the night side, in
     the flat deck only.
   - The third place, point discharge in the dry eastern wind gaps, is lore only.
-  - Labels fly the camera to each place. Clicking the ground reads out height and the five plant densities there. The
-  habitat overlay can show each species on its own.
+  - Labels fly the camera to each place. Clicking the ground reads out height and the plant and
+  creature densities there. The habitat overlay can show each species (and 叠甲兽) on its own.
+- **地表与生物资产** (the checkbox of that name, `src/vesper/viewer/surface-scatter.js`): below
+  1.5 km the ground carries its plants, stones and creatures: 风梳木, 铜卷叶, 潮扇, 霜绒毯, 盐窗囊,
+  石块 and 叠甲兽.
+  - **Where they go:** each kind has a grid of cells about the camera (from 4 m for the small
+    plants to 20 m for the creatures, reaching 30–240 m out). A cell is kept by a fixed chance
+    weighted by the habitat maps (so by the sun, currents and humidity above), a patchy noise
+    for thick and thin stands, and the kind's own height and slope band. 潮扇 keeps to the
+    intertidal, stones to steeper ground. Nothing is placed under the sea.
+  - **Ground:** the ground height and slope come from the terrain field in a worker of its own
+    (the `ground` message of terrain-worker.js), on the drawn (exaggerated) surface.
+  - **Colonies:** plants come in colonies, and 盐窗囊 grows in lines along the cracks.
+  - **Drawing:** copies are instanced: one InstancedMesh for each part of each specimen. Past
+    30 m (60 m for 风梳木) the light LOD is used. 叠甲兽 are skinned copies, each breathing in place.
+  - **Light:** the sun's colour through the air and the sky's light light them.
+  - **Options:** `?assets=0` turns them off. The camera may now come down to 4 m above the drawn
+    ground.
 - **植物:** the five generators run live in a worker. Every parameter has a slider, there are
   seed presets plus a random seed, and switches for roots, dew and the light LOD. The GLB button
   downloads the current plant.
@@ -536,6 +577,7 @@ node tools/vesper/bake-viewer.js --w 2048 --hw 1024 --threads 2
 python3 tools/vesper/polish-albedo.py # takes the lone specks out of albedo.png, ~5 s
 node tools/vesper/bake-terrain.js
 node tools/vesper/bake-flow.js        # currents.png + rivers.json, ~2 s (after the two above)
+node tools/vesper/bake-viewer.js --threads 2 --only habitat   # habitat maps only (needs currents.png), ~9 min
 ```
 
 ## Tools

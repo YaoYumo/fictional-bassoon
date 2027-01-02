@@ -4,7 +4,7 @@
 // are as fine as the screen; the tiles take over wherever they are not, and
 // the globe is drawn only where no tile is (a stencil bit).
 import * as THREE from 'three';
-import { faceDir, tileIndex, unpackSnapshot, terrainField, prepareRivers, TILE_DETAIL } from './terrain-field.js';
+import { faceDir, tileIndex, unpackSnapshot, terrainField, prepareRivers, TILE_DETAIL, COARSE } from './terrain-field.js';
 import { hazeTau } from './atmosphere.js';
 
 const N = 64, MIN_LEVEL = 3, MAX_LEVEL = 16, KEEP = 1200, FAR = 4000;
@@ -37,6 +37,7 @@ export class TerrainTiles {
     const rivers = await fetch(url + 'rivers.json').then((r) => r.ok ? r.json() : null).catch(() => null);
     this.field = terrainField(unpackSnapshot(json, new Uint8Array(bin)));
     if (rivers) this.field.rivers = prepareRivers(rivers, this.field);
+    this.source = { json, bin, rivers };      // for other workers on the same ground (surface-scatter.js)
     const count = Math.max(1, Math.min(6, (navigator.hardwareConcurrency || 4) - 1));
     this.workers = [];
     await Promise.all(Array.from({ length: count }, () => new Promise((resolve, reject) => {
@@ -55,6 +56,13 @@ export class TerrainTiles {
   heightAt(dir, spacing = 2) {
     if (!this.field) return 0;
     return this.field.height(dir, Math.min(this.field.fullMaxFreq, TILE_DETAIL * this.field.R / Math.max(spacing, 0.5)));
+  }
+  // the ground as the tiles draw it (m): the fine relief true, the coarse
+  // exaggerated (planet-view.js TILE_VS), the sea flat at 0
+  drawnHeight(dir, spacing = 2, exag = 1) {
+    if (!this.field) return 0;
+    const h = this.heightAt(dir, spacing);
+    return h < 0 ? 0 : h + Math.max(this.field.height(dir, COARSE), 0) * (exag - 1);
   }
 
   node(face, level, ix, iy) {
@@ -87,6 +95,7 @@ export class TerrainTiles {
     g.setAttribute('tskirt', new THREE.BufferAttribute(t.skirt, 1));
     g.setAttribute('triv', new THREE.BufferAttribute(t.riv, 4));
     g.setAttribute('tflow', new THREE.BufferAttribute(t.flow, 3));
+    if (t.fresh) g.setAttribute('tfresh', new THREE.BufferAttribute(t.fresh, 1));
     g.setIndex(t.index ? new THREE.BufferAttribute(t.index, 1) : this.index);
     const mesh = new THREE.Mesh(g, this.material);
     mesh.position.fromArray(t.centre); mesh.frustumCulled = false; mesh.visible = false; mesh.renderOrder = -1;

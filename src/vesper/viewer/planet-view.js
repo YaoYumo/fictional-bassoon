@@ -12,7 +12,7 @@ import { ATMO_GLSL } from './atmosphere.js';
 import { GROUND_GLSL } from './ground-detail.js';
 
 const MAPS = 'design/vesper/viewer/', SOURCE = 'design/vesper/source/';
-export const TINTS = { copperCoil: '#e6782a', windHarp: '#3cdcaa', tidalVane: '#ffd63c', frostWeave: '#c03cd0', saltWindow: '#ffffff' };
+export const TINTS = { copperCoil: '#e6782a', windHarp: '#3cdcaa', tidalVane: '#ffd63c', frostWeave: '#c03cd0', saltWindow: '#ffffff', shellback: '#ff5a7a' };
 
 const COMMON = /* glsl */`
   #define PI 3.141592653589793
@@ -51,7 +51,7 @@ const PLANET_VS = /* glsl */`
 // colours and slopes, computed by the game's own field. Positions come
 // relative to the tile's centre so that single precision holds a metre.
 const TILE_VS = /* glsl */`
-  attribute vec3 tdir, tgrad, tgradc, tflow; attribute float th, thp, thc, tskirt; attribute vec4 trgb, triv, tbed;
+  attribute vec3 tdir, tgrad, tgradc, tflow; attribute float th, thp, thc, tskirt, tfresh; attribute vec4 trgb, triv, tbed;
   uniform float exag, radiusM;
   // the tiles' rule for detail (terrain-tiles.js): focal length (px), pixels a
   // vertex spacing may cover, and the distances (radii) past which it grows
@@ -59,7 +59,7 @@ const TILE_VS = /* glsl */`
   // the fine detail's own coordinates: metres from an origin near the camera
   // (single precision about the planet's centre holds only some 10 cm)
   uniform mat3 viewToPlanet; uniform vec3 camOffM;
-  varying vec3 vDir, vPos, vAlbedo, vNormal, vFlow, vDetail, vSeabed, vBed; varying float vH, vDc, vUp, vSk; varying vec4 vRiv;
+  varying vec3 vDir, vPos, vAlbedo, vNormal, vFlow, vDetail, vSeabed, vBed; varying float vH, vDc, vUp, vSk, vFresh; varying vec4 vRiv;
   ${ZONAL_GLSL}
   ${WAVE_VS_GLSL}
   vec3 linear(vec3 c) { return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(0.04045, c)); }
@@ -107,7 +107,7 @@ const TILE_VS = /* glsl */`
     vSeabed = th < 0.0 ? -tgradc : vec3(0.0); vDc = -thc;
     // the height of this very point (down a skirt too), and 1 at a skirt's foot
     vUp = up - tskirt * exag; vSk = tskirt > 0.0 ? 1.0 : 0.0;
-    vDir = tdir; vPos = tdir * (1.0 + lift); vH = hM; vAlbedo = linear(trgb.rgb); vBed = linear(tbed.rgb); vRiv = triv; vFlow = tflow;
+    vDir = tdir; vPos = tdir * (1.0 + lift); vH = hM; vAlbedo = linear(trgb.rgb); vBed = linear(tbed.rgb); vRiv = triv; vFlow = tflow; vFresh = tfresh;
     vNormal = th < 0.0 ? tdir : normalize(tdir - tgrad - (thc > 0.0 ? tgradc * (exag - 1.0) : vec3(0.0)));
     vec4 mv = modelViewMatrix * vec4(position + tdir * lift, 1.0);
     vDetail = viewToPlanet * mv.xyz * radiusM + camOffM;
@@ -228,16 +228,19 @@ const PLANET_FS = /* glsl */`
   // fine coordinates, m; w its strength) lighting the ground about it
   uniform vec4 arcA[4], arcB[4];
   #endif
-  uniform vec3 habMaskA; uniform vec2 habMaskB;
-  uniform vec3 tint0, tint1, tint2, tint3, tint4;
+  uniform vec3 habMaskA, habMaskB;
+  uniform vec3 tint0, tint1, tint2, tint3, tint4, tint5;
   uniform vec3 pick, saltCentre; uniform float pickOn, pickR;
   uniform float riverMark, inAir;
   varying vec3 vDir, vPos;
   #ifdef TILE
-  varying vec3 vAlbedo, vNormal, vFlow, vDetail, vSeabed, vBed; varying float vH, vDc, vUp, vSk; varying vec4 vRiv;
+  varying vec3 vAlbedo, vNormal, vFlow, vDetail, vSeabed, vBed; varying float vH, vDc, vUp, vSk, vFresh; varying vec4 vRiv;
   #endif
   const vec3 SKY = vec3(0.30, 0.56, 1.0), SUN = vec3(1.0, 0.96, 0.9);
   const vec3 SILT = vec3(0.07, 0.06, 0.042);    // a river's muddy water (and its plume off the mouth)
+  // an estuary's, thick with the mud the tide stirs up: ochre, as bright again
+  // (upstream's SILTY_MOUTH, src/landform/channel.js, reddened to this world's iron)
+  const vec3 SILT_MOUTH = vec3(0.15, 0.112, 0.066);
   float heightOf(vec3 d) {
     vec2 uv = vec2(atan(d.x, d.z) / (2.0 * PI) + 0.5, asin(clamp(d.y, -1.0, 1.0)) / PI + 0.5);
     return max(textureLod(heightMap, uv, 0.0).r, 0.0);
@@ -342,8 +345,12 @@ const PLANET_FS = /* glsl */`
       float run = 0.015 + 0.12 * upS * upS;
       float wetS = 1.0 - smoothstep(0.14, 0.32, hn);
       float film = 1.0 - smoothstep(run - 0.006, run + 0.004, hn);
+      // no swash about a river's mouth (terrain-field.js freshAt): the
+      // estuary's water lies still against its mud
+      float still = 1.0 - smoothstep(0.3, 0.8, vFresh);
+      run *= still; film *= still;
       float lace = smoothstep(0.35, 0.7, gNoise(Pw / 0.8 + shorePhase) * 0.6 + gNoise(Pw / 0.25 + 3.0) * 0.4 * gFade(fpT, 0.25));
-      float edgeF = (1.0 - smoothstep(0.0, 0.012 + fpT * 0.003, abs(hn - run))) * lace * 0.8 * smoothstep(0.05, 0.4, upS);
+      float edgeF = (1.0 - smoothstep(0.0, 0.012 + fpT * 0.003, abs(hn - run))) * lace * 0.8 * smoothstep(0.05, 0.4, upS) * still;
       float sunUp = smoothstep(-0.04, 0.08, mu);
       col *= mix(1.0, 0.58, wetS);
       col += sunC * min(glint(d, v, sunDir, 0.03) * 0.25, 1.0) * wetS * (1.0 - film) * sunUp;   // the wet sand's sheen
@@ -420,6 +427,15 @@ const PLANET_FS = /* glsl */`
         // slows and spreads, its edge soft and a little ragged
         cur += vFlow;
         float plume = smoothstep(0.0, 1.0, length(vFlow) / 0.35 + 0.25 * (carried(wp / 40.0, vFlow * 0.3, 20.0, fpM / 40.0) - 0.0) - 0.05) * 0.95;
+        // and the estuary as one water with the river (terrain-field.js
+        // freshAt, as upstream's ocean does): how fresh, its edge ragged and
+        // drifting; the silt as thick as the river's where it is all river's
+        // water, the wind's ripples and the swell calmed there
+        float fr = clamp(vFresh + 1.2 * vFresh * (1.0 - vFresh) * carried(wp / 90.0, cur * 0.3 + 0.02, 30.0, fpM / 90.0), 0.0, 1.0);
+        plume = max(plume, smoothstep(0.05, 0.75, fr));
+        float calmed = 1.0 - 0.85 * smoothstep(0.35, 0.95, fr);
+  #else
+        float calmed = 1.0;
   #endif
         // from orbit: patches of rough and smooth water drawn out along the
         // current (sped up 5000x over a 24 s cycle, ~40 km across, so a cycle
@@ -439,9 +455,12 @@ const PLANET_FS = /* glsl */`
         sg *= ringK; sEta *= ringK; sBrk *= ringK;
         deepK = 1.0 - 0.35 * shoreShare(vDc, length(vSeabed));
   #endif
-        vec3 g = seaSlope(d, wp, fpM, amp, deepK, sig2, eta) + sg; eta += sEta;
+        // (the swell and the shore's breakers calmed; the wind's own short
+        // chop stays, a little lower: an estuary is not a mirror)
+        float chop = mix(0.65, 1.0, calmed);
+        vec3 g = seaSlope(d, wp, fpM, amp, deepK, sig2, eta) * chop + sg * calmed; eta = eta * chop + sEta * calmed;
         float rough = smoothstep(-0.28, 0.28, stir);
-        sig2 *= mix(0.35, 1.0 + 1.6 * smoothstep(0.1, 0.6, cs), rough);
+        sig2 *= mix(0.35, 1.0 + 1.6 * smoothstep(0.1, 0.6, cs), rough) * mix(0.7, 1.0, calmed);
         // close by: ripples drifting with the current and the wind
         g += ripples(d, wp, cur + 0.6 * wind, 5.0, 8.0, fpM);
         wn = normalize(d - g);
@@ -453,10 +472,12 @@ const PLANET_FS = /* glsl */`
         base = mix(vec3(dot(col, vec3(0.3, 0.5, 0.2))), col, 0.8) * vec3(0.62, 0.62, 0.68);
   #ifdef TILE
         // the river's silt carried out in its plume
-        base = mix(base, SILT * lit, plume);
+        // (at its thin edge greener and clearer, the silt settling)
+        vec3 siltHere = mix(SILT * vec3(0.8, 1.05, 1.2), mix(SILT, SILT_MOUTH, smoothstep(0.55, 0.95, vFresh)), smoothstep(0.4, 0.85, fr));
+        base = mix(base, siltHere * lit, plume);
         // the shallows: a sandy bed through clear water, lost some 4 m down
         // (less where the river's silt comes out)
-        depthW = depth; clear = mix(4.0, 0.9, plume); absorb = mix(vec3(0.38, 0.09, 0.06), vec3(0.12, 0.18, 0.32), plume);
+        depthW = depth; clear = mix(4.0, mix(0.9, 0.35, smoothstep(0.55, 0.95, vFresh)), plume); absorb = mix(vec3(0.38, 0.09, 0.06), vec3(0.12, 0.18, 0.32), plume);
         // the bed: the beach's own sand carried on under the water, wet
         // (terrain-field.js: the ground's colour there just above the sea), as
         // dark as the wet sand at the water's edge, so that the two meet in one
@@ -483,7 +504,7 @@ const PLANET_FS = /* glsl */`
           float lace = carried(wp / 2.2 + 5.0, drift * (12.0 / 2.2), 10.0, fpM / 2.2);
           near = smoothstep(1.15, 2.1, crest + 0.8 * patches) * smoothstep(0.0, 0.25, patches + 0.1) * smoothstep(-0.1, 0.25, lace) * windy;
         }
-        foam = mix(far, near, seen);
+        foam = mix(far, near, seen) * calmed;
   #ifdef TILE
         // the surf: where the shore's waves break, a white curl on the face of
         // each crest and a bore of foam left behind it, broken up along the
@@ -510,13 +531,15 @@ const PLANET_FS = /* glsl */`
         float reach = 2.5 + 2.0 * sin(shorePhase + 0.7);
         float wash = (1.0 - smoothstep(0.3 * reach, reach, fromEdge)) * (1.0 - smoothstep(0.3, 0.8, depth));
         float washLace = smoothstep(-0.15, 0.25, carried(wp / 1.5 + 9.0, cur * 4.0, 6.0, fpM / 1.5));
-        foam = max(foam, wash * 0.65 * washLace * washLace * surfSeen * smoothstep(0.0, 0.6, amp));
+        foam = max(foam, wash * 0.65 * washLace * washLace * surfSeen * smoothstep(0.0, 0.6, amp) * (1.0 - 0.9 * smoothstep(0.2, 0.7, fr)));
   #endif
       } else {
         // a river: muddy water, its surface carried down it at its own pace
         float sp = length(rflow);
         vec3 silt = SILT;
   #ifdef TILE
+        // toward the mouth the estuary's own (as the sea's there: one water)
+        silt = mix(SILT, SILT_MOUTH, smoothstep(0.55, 0.95, vFresh));
         // the current: the tiles' mean field and the eddies on it, as big as
         // about 0.3 of the river is wide
         vec2 f2 = vec2(dot(rflow, detE), dot(rflow, detN));
@@ -527,7 +550,7 @@ const PLANET_FS = /* glsl */`
         // from the course) and how deep: the bank shelving ~1 in 20 to 6 m
         float across = vRiv.y < 1000.0 ? clamp(1.0 + vRiv.y / max(vRiv.z, 1.0), 0.0, 1.0) : clamp(abs(vRiv.x) / max(vRiv.z, 1.0), 0.0, 1.0);
         depthW = vRiv.y < 1000.0 ? clamp(-vRiv.y * 0.05, 0.0, 6.0) : (1.0 - across) * 4.0;
-        clear = 0.9; absorb = vec3(0.12, 0.18, 0.32);
+        clear = mix(0.9, 0.35, smoothstep(0.55, 0.95, vFresh)); absorb = vec3(0.12, 0.18, 0.32);
         // still water carries no pattern; the shallows are calmer, rapids rougher
         float moving = smoothstep(0.04, 0.15, sp), calm = mix(0.35, 1.0, smoothstep(0.2, 2.5, depthW)), rapid = smoothstep(1.4, 2.4, sp);
         float s2r; vec2 rg = riverRipples(P, flowF * moving, seaTime, fpM, s2r);
@@ -565,7 +588,7 @@ const PLANET_FS = /* glsl */`
         // the shore's cobbles and boulders carry on under the shallows
         if (h < 0.0 && gFade(fpM, 2.6) > 0.0) {
           vec2 gB = vec2(0.0); float cl = clamp(gNoise(Pr / 9.0 + 3.1) * 0.75 + gNoise(Pr / 31.0 + 8.2) * 0.6 - 0.2, 0.0, 1.0);
-          float dens = (1.0 - smoothstep(0.5, 2.5, depthW)) * (0.06 + 0.4 * cl * cl) * (1.0 - smoothstep(0.03, 0.3, length(vFlow)));
+          float dens = (1.0 - smoothstep(0.5, 2.5, depthW)) * (0.06 + 0.4 * cl * cl) * (1.0 - smoothstep(0.03, 0.3, length(vFlow))) * (1.0 - smoothstep(0.2, 0.6, vFresh));
           bedK *= mix(vec3(1.0), gStones(Pr, 2.6, 113.0, dens, fpM, vec3(0.0), gB), gFade(fpM, 2.6));
           // their domes lit from the sun's side
           bedK *= clamp(1.0 - 0.6 * dot(gB, vec2(dot(sunDir, detE), dot(sunDir, detN))), 0.45, 1.6);
@@ -658,13 +681,14 @@ const PLANET_FS = /* glsl */`
     }
   #endif
     if (habOn > 0.0) {
-      vec3 a = look(habA, l).rgb * habMaskA; vec2 b = look(habB, l).rg * habMaskB;
+      vec3 a = look(habA, l).rgb * habMaskA; vec3 b = look(habB, l).rgb * habMaskB;
       float lit = 0.35 + 0.65 * max(nl, 0.0);
       col = mix(col, tint0 * lit, clamp(sqrt(a.r) * 1.2, 0.0, 1.0) * habOn);
       col = mix(col, tint2 * lit, clamp(sqrt(a.b) * 1.2, 0.0, 1.0) * habOn);
       col = mix(col, tint4 * lit, clamp(sqrt(b.g) * 1.2, 0.0, 1.0) * habOn);
       col = mix(col, tint3 * lit, clamp(sqrt(b.r) * 1.2, 0.0, 1.0) * habOn);
       col = mix(col, tint1 * lit, clamp(sqrt(a.g) * 1.2, 0.0, 1.0) * habOn);
+      col = mix(col, tint5 * lit, clamp(sqrt(b.b) * 1.2, 0.0, 1.0) * habOn);
     }
     // the river markers (main.js): each great river picked out in a glowing
     // line two or three pixels wide whatever the distance, day or night
@@ -906,8 +930,8 @@ export class PlanetView {
       sunDir: { value: new THREE.Vector3() }, camPos: { value: new THREE.Vector3() },
       radiusM: { value: meta.radius }, texW: { value: w }, texH: { value: h }, exag: { value: 3 }, relief: { value: 5 }, lodK: { value: new THREE.Vector4(0, 3, 1, 1e9) }, lodF: { value: new THREE.Vector4(0, 0, 1, 0) }, hazeS: { value: new THREE.Vector4(0, 1e-3, 300, 0) }, lodG: { value: new THREE.Vector2(300, 0) },
       cloudShift: { value: 0 }, cloudTime: { value: 0 }, cover: { value: 1 }, cloudShadow: { value: 1 }, cloudAlt: { value: 0 }, habOn: { value: 0 },
-      habMaskA: { value: new THREE.Vector3(1, 1, 1) }, habMaskB: { value: new THREE.Vector2(1, 1) },
-      tint0: { value: tint('copperCoil') }, tint1: { value: tint('windHarp') }, tint2: { value: tint('tidalVane') }, tint3: { value: tint('frostWeave') }, tint4: { value: tint('saltWindow') },
+      habMaskA: { value: new THREE.Vector3(1, 1, 1) }, habMaskB: { value: new THREE.Vector3(1, 1, 1) },
+      tint0: { value: tint('copperCoil') }, tint1: { value: tint('windHarp') }, tint2: { value: tint('tidalVane') }, tint3: { value: tint('frostWeave') }, tint4: { value: tint('saltWindow') }, tint5: { value: tint('shellback') },
       pick: { value: new THREE.Vector3(0, 0, 1) }, pickOn: { value: 0 }, pickR: { value: 0.012 }, riverMark: { value: 0 }, inAir: { value: 0 }, flowShow: { value: 0 }, hazeB: { value: 3.912 / 10000 }, arcA: { value: [] }, arcB: { value: [] },
       saltCentre: { value: PlanetView.dirOf(meta.saltBasin?.lonDeg ?? 70.9, meta.saltBasin?.latDeg ?? 16.8) },
       currentMap: { value: currentTexture(currents) }, riverMap: { value: riverTexture(flow.rivers, meta.radius) }, currentScale: { value: flow.currentScale },
@@ -984,7 +1008,7 @@ export class PlanetView {
     const height = this.heights[at(this.hw, this.hh)], k = 4 * at(this.hab.w, this.hab.h), A = this.hab.a.data, B = this.hab.b.data;
     return {
       lon: THREE.MathUtils.radToDeg(lon), lat: THREE.MathUtils.radToDeg(lat), height,
-      habitat: { copperCoil: A[k] / 255, windHarp: A[k + 1] / 255, tidalVane: A[k + 2] / 255, frostWeave: B[k] / 255, saltWindow: B[k + 1] / 255 },
+      habitat: { copperCoil: A[k] / 255, windHarp: A[k + 1] / 255, tidalVane: A[k + 2] / 255, frostWeave: B[k] / 255, saltWindow: B[k + 1] / 255, shellback: B[k + 2] / 255 },
     };
   }
 

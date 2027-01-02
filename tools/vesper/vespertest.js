@@ -101,6 +101,39 @@ ok('habitats: each species somewhere, never at sea, the right country', () => {
   assert.ok(side.weather > 5 * side.lee, `wind harps stand on weather slopes, not in the lee (${side.weather.toFixed(1)} vs ${side.lee.toFixed(1)})`);
 });
 
+{
+  const { insolation, sunAt, currents, airAt, beltWind } = await import('../../src/vesper/climate.js');
+  const { PNG } = await import('pngjs');
+  ok('climate: the year\'s sun falls to the poles; a face to the equator gets more than one to the pole', () => {
+    const q = [0, 20, 40, 60, 80].map((l) => insolation(l * Math.PI / 180));
+    for (let i = 1; i < q.length; i++) assert.ok(q[i] < q[i - 1], 'less sun poleward');
+    near(q[0], 1, 1e-9, 'the equator'); assert.ok(q[4] > 0.25 && q[4] < 0.5, `the polar sun ${q[4].toFixed(2)} (tilt 0.33)`);
+    // at 45°N a 30° slope: facing south (uphill north) against facing north (uphill south)
+    const d = directionOf(0, 45), north = { x: 0, y: Math.cos(Math.PI / 4), z: -Math.sin(Math.PI / 4) }, k = Math.tan(Math.PI / 6);
+    const toSun = sunAt(d, north.x * k, north.y * k, north.z * k), away = sunAt(d, -north.x * k, -north.y * k, -north.z * k);
+    assert.ok(toSun > 1.25 * sunAt(d) && away < 0.75 * sunAt(d), `south face ${toSun.toFixed(2)}, flat ${sunAt(d).toFixed(2)}, north face ${away.toFixed(2)}`);
+  });
+  ok('climate: the currents warm the western shores of the oceans and chill the eastern, where the fog comes in', () => {
+    const at = currents(PNG.sync.read(fs.readFileSync('design/vesper/viewer/currents.png')));
+    let warm = 0, cold = 0, fog = 0, n = 0; const s = {}, w = {}, a = {};
+    for (let lat = -50; lat <= 50; lat += 2) for (let lon = -180; lon < 180; lon += 2) {
+      const d = directionOf(lon, lat); at(d, s);
+      if (s.marine < 0.2 || s.marine > 0.8) continue;      // the coasts
+      n++; if (s.warm > 0.3) warm++; if (s.warm < -0.3) cold++;
+      airAt(d, 0.3, s, beltWind(d, w), a); if (a.fog > 0.3) fog++;
+      assert.ok(a.humid >= 0 && a.humid <= 1 && a.fog >= 0 && a.fog <= 1);
+    }
+    assert.ok(n > 200 && warm > 0.05 * n && cold > 0.05 * n, `coasts ${n}: warm ${warm}, cold ${cold}`);
+    assert.ok(fog > 0 && fog < 0.5 * n, `sea fog on ${fog} coast cells`);
+  });
+  const { KINDS } = await import('../../src/vesper/viewer/surface-scatter.js');
+  ok('the scatter: a kind for every plant, the stones and the shellback, none at sea', () => {
+    const ids = KINDS.map((k) => k.id).sort();
+    assert.deepEqual(ids, [...SPECIES.map((s) => s.id), 'rocks', 'shellback'].sort());
+    for (const k of KINDS) { assert.equal(k.gate(-3, 0.1, { windHarp: 1 }), 0, `${k.id} not under the sea`); assert.ok(k.cell > 0 && k.reach > k.cell); }
+  });
+}
+
 console.log('Vesper flora');
 ok('the registry matches the habitat ids', () => assert.deepEqual(Object.keys(FLORA).sort(), SPECIES.map((s) => s.id).sort()));
 ok('铜卷叶 is the viewer\'s plant: seed 2718 -> 13 leaves, 123,720 tris, 27 cm', () => {
@@ -230,6 +263,43 @@ console.log('Viewer terrain (design/vesper/viewer/terrain.*, src/vesper/viewer/t
     for (let k = 0; k < 33 * 33; k++) if (s.h[k] < 0 && Math.hypot(s.flow[3 * k], s.flow[3 * k + 1], s.flow[3 * k + 2]) > 0.1) jet++;
     field.rivers = null;
     assert.ok(jet > 5, 'its outflow runs out into the sea');
+  });
+  ok('an estuary: one water from river to sea, fresh and calm at the mouth, no beach of red sand about it', () => {
+    const json = JSON.parse(fs.readFileSync('design/vesper/viewer/rivers.json', 'utf8'));
+    field.rivers = prepareRivers(json, field);
+    // the 红滩河's mouth, on a tile ~40 m a vertex
+    const m = field.rivers.mouths[1], mp = { x: m.p[0], y: m.p[1], z: m.p[2] };
+    let best = { c: -2 }; const L = 10, n = 1 << L;
+    for (let f = 0; f < 6; f++) { const o = {}; faceDirOf(f, 0, 0, o); const c = o.x * mp.x + o.y * mp.y + o.z * mp.z; if (c > best.c) best = { c, f }; }
+    let bt = { c: -2 };
+    for (let iy = 0; iy < n; iy++) for (let ix = 0; ix < n; ix++) { const o = {}; faceDirOf(best.f, -1 + (ix + 0.5) * 2 / n, -1 + (iy + 0.5) * 2 / n, o); const c = o.x * mp.x + o.y * mp.y + o.z * mp.z; if (c > bt.c) bt = { c, ix, iy }; }
+    const t = buildTile(field, { face: best.f, level: L, ix: bt.ix, iy: bt.iy, N: 32 }), n1 = 33;
+    field.rivers = null;
+    assert.ok(t.fresh.length === t.h.length && t.fresh.every((f) => f >= 0 && f <= 1), 'fresh in 0..1 at every vertex');
+    // the field is smooth: no step between neighbours (the two waters do not meet at a seam)
+    let step = 0, water = 0, fresh = 0;
+    for (let j = 0; j < n1; j++) for (let i = 0; i < n1; i++) {
+      const o = j * n1 + i;
+      if (i + 1 < n1) step = Math.max(step, Math.abs(t.fresh[o + 1] - t.fresh[o]));
+      if (j + 1 < n1) step = Math.max(step, Math.abs(t.fresh[o + n1] - t.fresh[o]));
+      if (t.h[o] < 0) { water++; fresh += t.fresh[o]; }
+    }
+    assert.ok(step < 0.25, `fresh steps by ${step.toFixed(2)} between neighbours`);
+    assert.ok(water > 0.3 * n1 * n1, 'the mouth is open water');
+    assert.ok(fresh / water > 0.8, `the water about the mouth the river's (fresh ${(fresh / water).toFixed(2)})`);
+    // the shore's waves calmed there (the sea's slot of riv: the share of the shore's waves kept)
+    let keep = 0; for (let o = 0; o < n1 * n1; o++) if (t.h[o] < 0) keep += t.riv[4 * o];
+    assert.ok(keep / water < 0.35, 'calm water');
+    // the water is one body: the drowned vertices all joined (4-neighbours) but for a few
+    const seen = new Uint8Array(n1 * n1); let biggest = 0;
+    for (let o0 = 0; o0 < n1 * n1; o0++) {
+      if (seen[o0] || t.h[o0] >= 0) continue;
+      let size = 0; const st = [o0]; seen[o0] = 1;
+      while (st.length) { const o = st.pop(); size++; const i = o % n1, j = (o - i) / n1;
+        for (const [a, b] of [[i + 1, j], [i - 1, j], [i, j + 1], [i, j - 1]]) { if (a < 0 || b < 0 || a >= n1 || b >= n1) continue; const q = b * n1 + a; if (!seen[q] && t.h[q] < 0) { seen[q] = 1; st.push(q); } } }
+      biggest = Math.max(biggest, size);
+    }
+    assert.ok(biggest > 0.9 * water, `one body of water (${biggest} of ${water} vertices)`);
   });
   ok('the sea: a wind sea spread about the wind and swells from other quarters, crossing', () => {
     for (const [lon, lat] of [[-3.45, -25.95], [40, 2], [-31, 41]]) {

@@ -162,9 +162,21 @@ export function buildTile(field, { face, level, ix, iy, N = 32 }) {
     }
   } else HC.set(H);
   const R = field.R, nv = n1 * n1 + 4 * N, C = faceDir(face, a0 + size / 2, b0 + size / 2, {});
+  // the estuary (freshAt): the low ground along the last kilometres of a
+  // river's course drowned, as the sea drowns a river's mouth, so that the
+  // river runs out into the sea in one body of water and not past islands and
+  // levees a few decimetres high (each drawn with a shore of its own)
+  const nearE = field.rivers ? riversNear(field.rivers, C, (Math.PI / 2) / (1 << level) * 0.75 + 30e3 / R) : null;
+  if (nearE && nearE.mouths.length) for (let k = 0; k < ring * ring; k++) {
+    if (H[k] >= 4 || H[k] < -1.2) continue;
+    const fr = freshAt(nearE, D[3 * k], D[3 * k + 1], D[3 * k + 2], R, 0, FRESH);
+    if (!fr || fr[1] <= 0) continue;
+    const w = (1 - smooth(0.9 * fr[3], 1.4 * fr[3] + 150, fr[2])) * smooth(0, 0.6, fr[1]) * (1 - smooth(2, 4, H[k]));
+    if (w > 0) H[k] += (Math.min(H[k], -1.2) - H[k]) * w;
+  }
   const rel = new Float32Array(nv * 3), dir = new Float32Array(nv * 3), h = new Float32Array(nv), grad = new Float32Array(nv * 3), rgb = new Uint8Array(nv * 4), skirt = new Float32Array(nv);
   const hc = new Float32Array(nv), gradc = new Float32Array(nv * 3), c = [0, 0, 0], hp = new Float32Array(nv);
-  const riv = new Float32Array(nv * 4), flow = new Float32Array(nv * 3);
+  const riv = new Float32Array(nv * 4), flow = new Float32Array(nv * 3), fresh = new Float32Array(nv);
   // the bed as the water's edge would have it: under the shallows (to 12 m)
   // the colour the ground would be there just above the sea (the beach's own
   // sand carried on under the water), elsewhere the vertex's own, so the
@@ -206,11 +218,20 @@ export function buildTile(field, { face, level, ix, iy, N = 32 }) {
     d.x = ux; d.y = uy; d.z = uz;
     if (G) { field.groundFreq = freq; field._ground = G[k]; }
     field.colourAt(d, H[k], 1 - cu, freq, c);
+    // about a river's mouth (freshAt): its fresh water, and the shore about
+    // it not a beach of red sand but the river's mud, dark and wet
+    const fr = near && near.mouths.length ? freshAt(near, ux, uy, uz, R, spacing * R, FRESH) : null;
+    const mudK = fr && H[k] >= 0 ? fr[1] * (1 - smooth(1.5, 4.5, H[k])) : 0;
+    if (mudK > 0) { field.colourAt(d, 6.5, 1 - cu, freq, c2); for (let t = 0; t < 3; t++) c[t] += (c2[t] * MUD[t] - c[t]) * mudK; }
+    // (under its water the same mud: where a bank's foot is half water, half
+    // ground, it shows as the bank, not as the open sea's blue)
+    else if (fr && H[k] < 0 && fr[1] > 0) { field.colourAt(d, 6.5, 1 - cu, freq, c2); for (let t = 0; t < 3; t++) c[t] += (c2[t] * MUD[t] * 0.8 - c[t]) * fr[1]; }
     if (G) { field.groundFreq = 0; field._ground = own; }
     rgb[4 * o] = srgb(c[0]); rgb[4 * o + 1] = srgb(c[1]); rgb[4 * o + 2] = srgb(c[2]); rgb[4 * o + 3] = 255;
     if (H[k] < field.seaLevel && H[k] > field.seaLevel - 12) {
       if (G) { field.groundFreq = freq; field._ground = G[k]; }
       field.colourAt(d, field.seaLevel + 0.3, 1 - cu, freq, c2);
+      if (fr && fr[1] > 0) { const cb = [c2[0], c2[1], c2[2]]; field.colourAt(d, 6.5, 1 - cu, freq, c2); for (let t = 0; t < 3; t++) c2[t] = cb[t] + (c2[t] * MUD[t] - cb[t]) * fr[1]; }
       if (G) { field.groundFreq = 0; field._ground = own; }
       bed[4 * o] = srgb(c2[0]); bed[4 * o + 1] = srgb(c2[1]); bed[4 * o + 2] = srgb(c2[2]); bed[4 * o + 3] = 255;
     } else for (let t = 0; t < 4; t++) bed[4 * o + t] = rgb[4 * o + t];
@@ -225,7 +246,10 @@ export function buildTile(field, { face, level, ix, iy, N = 32 }) {
       const hxy = (SH[k + ring + 1] - SH[k + ring - 1] - SH[k - ring + 1] + SH[k - ring - 1]) / (4 * s * s), g2 = hx * hx + hy * hy;
       const kap = g2 > 1e-14 ? Math.abs(hxx * hy * hy - 2 * hxy * hx * hy + hyy * hx * hx) / Math.pow(g2, 1.5) : 1;
       riv[4 * o] = 1 - smooth(0.0025, 0.008, kap);
+      // and little where the river's water comes out: an estuary is calm
+      if (fr) riv[4 * o] *= 1 - 0.9 * smooth(0.25, 0.9, fr[0]);
     }
+    fresh[o] = fr ? fr[0] : 0;
     lo = Math.min(lo, H[k]); hi = Math.max(hi, H[k]);
   }
   // a tile coarser than the ground's finest colour (gravel, pits, the beds of
@@ -246,9 +270,10 @@ export function buildTile(field, { face, level, ix, iy, N = 32 }) {
     for (let t = 0; t < 3; t++) { rel[3 * o + t] = rel[3 * src + t]; dir[3 * o + t] = dir[3 * src + t]; grad[3 * o + t] = grad[3 * src + t]; gradc[3 * o + t] = gradc[3 * src + t]; }
     h[o] = h[src]; hc[o] = hc[src]; hp[o] = hp[src]; for (let t = 0; t < 4; t++) { rgb[4 * o + t] = rgb[4 * src + t]; bed[4 * o + t] = bed[4 * src + t]; riv[4 * o + t] = riv[4 * src + t]; } skirt[o] = hang;
     for (let t = 0; t < 3; t++) flow[3 * o + t] = flow[3 * src + t];
+    fresh[o] = fresh[src];
   });
   const index = tileIndex(N, quadFlips(H, N));
-  return { rel, dir, h, hp, grad, hc, gradc, rgb, bed, skirt, riv, flow, index, lo, hi, freq, centre: [C.x, C.y, C.z] };
+  return { rel, dir, h, hp, grad, hc, gradc, rgb, bed, skirt, riv, flow, fresh, index, lo, hi, freq, centre: [C.x, C.y, C.z] };
 }
 
 // Which way each quad of a tile's grid is cut in two. Always the same way, a
@@ -442,6 +467,44 @@ function riverAt(near, x, y, z, R, river, fx, fy, fz, spacingM, riv, flow, o, h,
   const dot = ex * x + ey * y + ez * z; ex -= dot * x; ey -= dot * y; ez -= dot * z;
   const m = speed * share / (Math.hypot(ex, ey, ez) || 1);
   flow[3 * o] = ex * m; flow[3 * o + 1] = ey * m; flow[3 * o + 2] = ez * m;
+}
+
+// How fresh the water is about a river's mouth, 0 (the sea's own) to 1 (the
+// river's), and how near the mouth's own shore (for its mud), as an estuary
+// is (upstream: src/webgpu/world/materials/ocean-wgsl.js, `fresh`): one field
+// over river and sea alike, so that the river's muddy water does not stop at
+// the waterline and the sea's start there. Up the lower course the water is
+// the river's, and so are the lagoons and creeks it runs through; off the
+// mouth its plume, thinning as it spreads and slows; and all the water about
+// the mouth brackish and turbid, the tide stirring the mud.
+const MUD = [0.62, 0.58, 0.55], FRESH = [0, 0, 0, 0];
+function freshAt(near, x, y, z, R, spacingM, out) {
+  let f = 0, est = 0, e5 = 0, dc = Infinity, half = 300;
+  for (const m of near.mouths) {
+    const [mx, my, mz] = m.p, [tx, ty, tz] = m.way, hw = m.half;
+    const px = (x - mx) * R, py = (y - my) * R, pz = (z - mz) * R, r = Math.hypot(px, py, pz);
+    if (r > 30e3) continue;
+    if (1 - smooth(7e3, 16e3, r) > est) half = hw;
+    est = Math.max(est, 1 - smooth(7e3, 16e3, r)); e5 = Math.max(e5, 1 - smooth(4e3, 12e3, r));
+    const along = px * tx + py * ty + pz * tz, side = Math.sqrt(Math.max(0, r * r - along * along));
+    if (along > -2 * hw) {
+      const a = Math.max(along, 0), wide = 2.5 * hw + 0.18 * a;
+      f = Math.max(f, Math.exp(-a / (28 * hw)) * Math.exp(-((side / wide) ** 2)) * smooth(-2 * hw, 0, along));
+    }
+  }
+  if (est > 0) {
+    // the nearest piece of a course about the mouth
+    const S = near.S;
+    for (const s of near.list) {
+      const ax = S[s], ay = S[s + 1], az = S[s + 2], bx = S[s + 3] - ax, by = S[s + 4] - ay, bz = S[s + 5] - az;
+      const t = Math.max(0, Math.min(1, ((x - ax) * bx + (y - ay) * by + (z - az) * bz) / (bx * bx + by * by + bz * bz)));
+      const qx = x - ax - bx * t, qy = y - ay - by * t, qz = z - az - bz * t;
+      dc = Math.min(dc, Math.sqrt(qx * qx + qy * qy + qz * qz) * R);
+    }
+    f = Math.max(f, Math.exp(-((dc / 2000) ** 2)) * e5, 0.35 * e5);
+  }
+  out[0] = Math.min(1, f); out[1] = est; out[2] = dc; out[3] = half;
+  return est > 0 || f > 0 ? out : null;
 }
 
 // off a river's mouth, in the sea: its outflow, a jet spreading as it slows

@@ -32,7 +32,7 @@ export class FloraView {
     this.ground.rotation.x = -Math.PI / 2; this.ground.receiveShadow = true;
     this.scene.add(this.ground);
 
-    this.job = 0; this.pending = new Map();
+    this.job = 0; this.wjob = 0; this.pending = new Map();
     try {
       this.worker = new Worker(new URL('./flora-worker.js', import.meta.url), { type: 'module' });
       this.worker.onmessage = ({ data }) => { const r = this.pending.get(data.job); if (r) { this.pending.delete(data.job); r(data); } };
@@ -49,7 +49,7 @@ export class FloraView {
   }
 
   async build(id, opts) {
-    const job = ++this.job;
+    const job = ++this.wjob;
     if (this.worker) {
       const data = await new Promise((resolve) => { this.pending.set(job, resolve); this.worker.postMessage({ job, id, opts }); });
       if (!data.retry) return data;
@@ -77,23 +77,6 @@ export class FloraView {
     }
   }
 
-  // the hand-made version (GLB trunk + hung leaves); null when its files are not there
-  async showAsset(species, opts) {
-    const job = ++this.job;
-    let data;
-    try { data = await buildAssetPlant(species, { ...species.defaults, ...opts }); }
-    catch (e) {
-      if (!this.assetWarned) console.warn(`${species.id}: hand-made assets not available, using the generator`, e.message);
-      this.assetWarned = true; species.assetFailed = true; return null;
-    }
-    if (job !== this.job) return false;
-    this.clear();
-    this.root.add(data.group);
-    this.plant = { ...data, M: data.meshes, species, asset: true };
-    this.frame(species, data.bounds);
-    return this.plant;
-  }
-
   // a creature or ground asset (ground-assets.js): a group it builds, perhaps animated
   async showExtra(sp, opts) {
     const job = ++this.job, t = performance.now();
@@ -112,22 +95,46 @@ export class FloraView {
   async show(id, opts) {
     if (EXTRAS[id]) return this.showExtra(EXTRAS[id], opts);
     this.update = null; this.follow = null;
-    const species = FLORA[id];
-    if (species.asset && !species.assetFailed) {
-      const p = await this.showAsset(species, opts);
-      if (p === false) return null;
-      if (p) return p;
+    const job = ++this.job, species = FLORA[id];
+    const a = await this.assemble(id, opts);
+    if (job !== this.job) return null;       // a newer request has superseded this one
+    this.clear();
+    this.root.add(a.group);
+    if (a.parts) {   // a fog-wet frond is glossier, as the generator's own material
+      const wet = Math.min(1, Math.max(0, (a.data.config?.humidity ?? 60) / 100));
+      for (const mat of Object.values(a.parts.mats)) if (mat.alphaTest) mat.roughness = 1.05 - 0.4 * wet;
     }
-    // hand-made parts the generator places (铜卷叶's frond, 盐窗囊's pod); the plain generator without them
+    this.plant = a.plant;
+    this.frame(species, a.plant.bounds);
+    return this.plant;
+  }
+
+  /**
+   * One plant built into a group of its own, not shown: the hand-made version
+   * where there is one (GLB trunk + hung leaves), else the generator with the
+   * hand-made parts it places (铜卷叶's frond, 盐窗囊's pod), else the plain
+   * generator. The viewer's planet scatters copies of these (surface-scatter.js).
+   */
+  async assemble(id, opts) {
+    const species = FLORA[id], group = new THREE.Group();
+    group.name = species.id;
+    if (species.asset && !species.assetFailed) {
+      try {
+        const data = await buildAssetPlant(species, { ...species.defaults, ...opts });
+        group.add(data.group);
+        return { group, data, plant: { ...data, M: data.meshes, species, asset: true } };
+      } catch (e) {
+        if (!this.assetWarned) console.warn(`${species.id}: hand-made assets not available, using the generator`, e.message);
+        this.assetWarned = true; species.assetFailed = true;
+      }
+    }
     let parts = null;
     if (species.parts && !species.partsFailed && !opts?.procedural) {
       try { parts = await loadParts(species); }
       catch (e) { console.warn(`${species.id}: hand-made parts not available, using the generator`, e.message); species.partsFailed = true; }
     }
     const data = await this.build(id, { ...species.defaults, ...opts, ...(parts ? { parts: parts.info } : {}) });
-    if (data.job !== this.job) return null;       // a newer request has superseded this one
     if (data.error) throw new Error(data.error);
-    this.clear();
     const lod = data.config?.lod ? 1 : 0;
     if (parts && data.inst?.length) {
       const byPart = new Map();
@@ -149,11 +156,11 @@ export class FloraView {
         list.forEach((it, i) => { inst.setMatrixAt(i, M.fromArray(it.m)); inst.setColorAt(i, c.setScalar(it.c ?? 1)); });
         inst.instanceMatrix.needsUpdate = true; if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
         inst.computeBoundingSphere(); inst.castShadow = inst.receiveShadow = true; inst.name = name; inst.userData.keep = !inst.userData.ownGeometry;
-        this.root.add(inst);
+        group.add(inst);
         data.tri += list.length * (src.geometry.index ? src.geometry.index.count : src.geometry.attributes.position.count) / 3;
       }
     }
-    if (data.glints?.length) this.root.add(this.glintPoints(data.glints));
+    if (data.glints?.length) group.add(this.glintPoints(data.glints));
     for (const m of data.meshes) {
       const g = new THREE.BufferGeometry();
       g.setAttribute('position', new THREE.BufferAttribute(m.p, 3));
@@ -163,15 +170,9 @@ export class FloraView {
       g.setIndex(new THREE.BufferAttribute(m.idx, 1));
       const mesh = new THREE.Mesh(g, m.part && parts?.mats[m.part] ? parts.mats[m.part] : this.material(species, m));
       mesh.castShadow = m.mat !== 3; mesh.receiveShadow = true; mesh.name = m.name;
-      this.root.add(mesh);
+      group.add(mesh);
     }
-    this.plant = { ...data, M: data.meshes, species, parts: !!parts };
-    if (parts) {   // a fog-wet frond is glossier, as the generator's own material
-      const wet = Math.min(1, Math.max(0, (data.config?.humidity ?? 60) / 100));
-      for (const mat of Object.values(parts.mats)) if (mat.alphaTest) mat.roughness = 1.05 - 0.4 * wet;
-    }
-    this.frame(species, data.bounds);
-    return this.plant;
+    return { group, data, parts, plant: { ...data, M: data.meshes, species, parts: !!parts } };
   }
 
   // 霜绒毯's dew: drops a fraction of a millimetre across on the rim hairs. Too small to model; each is

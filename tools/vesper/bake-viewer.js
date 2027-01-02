@@ -7,10 +7,14 @@
 //   height.png    metres over sea level, 16 bits in R (high byte) and G (low byte):
 //                 h = (R * 256 + G) / 65535 * (HMAX - HMIN) + HMIN
 //   habitat-a.png the densities of 铜卷叶, 风梳木 and 潮扇 in R, G, B
-//   habitat-b.png the densities of 霜绒毯 and 盐窗囊 in R, G
+//   habitat-b.png the densities of 霜绒毯 and 盐窗囊 in R, G, and of 叠甲兽 in B
 //   maps.json     sizes, the height range and the landmarks
 //
-//   node tools/vesper/bake-viewer.js [--w 2048] [--hw 1024] [--threads 2] [--out design/vesper/viewer]
+// The habitats answer to the sea's currents as well (src/vesper/climate.js):
+// currents.png (tools/vesper/bake-flow.js) is read when it is there.
+//
+//   node tools/vesper/bake-viewer.js [--w 2048] [--hw 1024] [--threads 2] [--out design/vesper/viewer] [--only habitat]
+//   (--only habitat: the habitat maps and maps.json, the colours and heights left as they are)
 //
 // The colours cost about 0.7 ms a sample on one core, so the work is split
 // across worker threads. Each worker builds its own Planet, about 5 s and 200 MB.
@@ -22,7 +26,7 @@ import { PNG } from 'pngjs';
 import { Color, Vector3 } from 'three';
 import { vesperPlanet } from './fixture.js';
 
-const HMIN = -12000, HMAX = 12000;
+const HMIN = -12000, HMAX = 12000, NH = 6;      // the habitats: five plants and a creature
 const dirAt = (u, v, out) => {
   const lon = (u - 0.5) * 2 * Math.PI, lat = (0.5 - v) * Math.PI, c = Math.cos(lat);
   return out.set(c * Math.sin(lon), Math.sin(lat), c * Math.cos(lon));
@@ -32,7 +36,7 @@ if (isMainThread) {
   const arg = (k, d) => { const i = process.argv.indexOf('--' + k); return i > 0 ? process.argv[i + 1] : d; };
   const W = Number(arg('w', 2048)), H = W / 2, HW = Number(arg('hw', 1024)), HH = HW / 2;
   const THREADS = Math.max(1, Number(arg('threads', Math.min(4, os.cpus().length))));
-  const OUT = arg('out', 'design/vesper/viewer');
+  const OUT = arg('out', 'design/vesper/viewer'), ONLY = arg('only', '');
   fs.mkdirSync(OUT, { recursive: true });
   const t0 = performance.now(), clock = () => ((performance.now() - t0) / 1000).toFixed(0) + ' s';
 
@@ -43,10 +47,10 @@ if (isMainThread) {
   for (let j = 0; j < H; j++) for (let i = 0; i < W; i++) height[j * W + i] = planet.height(dirAt((i + 0.5) / W, (j + 0.5) / H, d), freq);
   console.log('heights', clock());
 
-  const colourBuf = new SharedArrayBuffer(W * H * 12), habBuf = new SharedArrayBuffer(HW * HH * 5 * 4);
+  const colourBuf = new SharedArrayBuffer(W * H * 12), habBuf = new SharedArrayBuffer(HW * HH * NH * 4);
   const done = new SharedArrayBuffer(8), progress = new Int32Array(done);
   const workers = Array.from({ length: THREADS }, (_, k) => new Promise((resolve, reject) => {
-    const w = new Worker(new URL(import.meta.url), { workerData: { k, n: THREADS, W, H, HW, HH, freq, heightBuf, colourBuf, habBuf, done } });
+    const w = new Worker(new URL(import.meta.url), { workerData: { k, n: THREADS, W, H, HW, HH, freq, heightBuf, colourBuf, habBuf, done, OUT, ONLY } });
     w.on('message', resolve); w.on('error', reject);
     w.on('exit', (code) => code && reject(new Error('worker exit ' + code)));
   }));
@@ -63,15 +67,15 @@ if (isMainThread) {
     fs.writeFileSync(path.join(OUT, name), PNG.sync.write(png, { colorType: 2 }));
     console.log('wrote', path.join(OUT, name));
   }
-  save('albedo.png', W, H, (k) => [srgb(colour[3 * k]), srgb(colour[3 * k + 1]), srgb(colour[3 * k + 2])]);
-  save('height.png', W, H, (k) => { const q = Math.round(Math.max(0, Math.min(1, (height[k] - HMIN) / (HMAX - HMIN))) * 65535); return [q >> 8, q & 255, 0]; });
+  if (ONLY !== 'habitat') save('albedo.png', W, H, (k) => [srgb(colour[3 * k]), srgb(colour[3 * k + 1]), srgb(colour[3 * k + 2])]);
+  if (ONLY !== 'habitat') save('height.png', W, H, (k) => { const q = Math.round(Math.max(0, Math.min(1, (height[k] - HMIN) / (HMAX - HMIN))) * 65535); return [q >> 8, q & 255, 0]; });
   const b = (v) => Math.round(Math.max(0, Math.min(1, v)) * 255);
-  save('habitat-a.png', HW, HH, (k) => [b(hab[5 * k]), b(hab[5 * k + 1]), b(hab[5 * k + 2])]);
-  save('habitat-b.png', HW, HH, (k) => [b(hab[5 * k + 3]), b(hab[5 * k + 4]), 0]);
+  save('habitat-a.png', HW, HH, (k) => [b(hab[NH * k]), b(hab[NH * k + 1]), b(hab[NH * k + 2])]);
+  save('habitat-b.png', HW, HH, (k) => [b(hab[NH * k + 3]), b(hab[NH * k + 4]), b(hab[NH * k + 5])]);
 
   const { VESPER } = await import('../../src/vesper/world.js');
   const { vesperChart } = await import('../../src/vesper/chart.js');
-  const { SPECIES, TIDE } = await import('../../src/vesper/habitat.js');
+  const { SPECIES, FAUNA, TIDE } = await import('../../src/vesper/habitat.js');
   const chart = vesperChart();
   let lo = Infinity, hi = -Infinity; for (const h of height) { lo = Math.min(lo, h); hi = Math.max(hi, h); }
   const meta = {
@@ -82,17 +86,18 @@ if (isMainThread) {
     basin: { ...VESPER.basin, radiusRad: chart.basin.radius }, saltBasin: VESPER.saltBasin,
     shares: chart.meta.shares, tide: TIDE,
     species: SPECIES.map((s, i) => ({ ...s, map: i < 3 ? ['a', i] : ['b', i - 3] })),
+    fauna: FAUNA.map((s, i) => ({ ...s, map: ['b', 2 + i] })),
   };
   fs.writeFileSync(path.join(OUT, 'maps.json'), JSON.stringify(meta, null, 1) + '\n');
   console.log('done', clock());
   process.exit(0);
 } else {
-  const { k, n, W, H, HW, HH, freq, heightBuf, colourBuf, habBuf, done } = workerData;
+  const { k, n, W, H, HW, HH, freq, heightBuf, colourBuf, habBuf, done, OUT, ONLY } = workerData;
   const height = new Float32Array(heightBuf), colour = new Float32Array(colourBuf), hab = new Float32Array(habBuf), progress = new Int32Array(done);
   const planet = await vesperPlanet();
   const d = new Vector3(), c = new Color(), px = 2 * Math.PI * planet.R / W;
   // colours: rows k, k+n, ... (interleaved, so every worker sees all latitudes)
-  for (let j = k; j < H; j += n) {
+  for (let j = k; j < H && ONLY !== 'habitat'; j += n) {
     const cl = Math.max(0.05, Math.cos((0.5 - (j + 0.5) / H) * Math.PI));
     for (let i = 0; i < W; i++) {
       const at = j * W + i, e = height[j * W + (i + 1) % W], w = height[j * W + (i + W - 1) % W];
@@ -104,12 +109,14 @@ if (isMainThread) {
     Atomics.add(progress, 0, 1);
   }
   // habitats at map scale: the footprint is the cell
-  const { SPECIES } = await import('../../src/vesper/habitat.js');
-  const cell = 2 * Math.PI * planet.R / HW, out = {};
+  const { SPECIES, FAUNA } = await import('../../src/vesper/habitat.js');
+  const cur = path.join(OUT, 'currents.png');
+  if (fs.existsSync(cur)) { const { currents } = await import('../../src/vesper/climate.js'); planet.vesper.currents = currents(PNG.sync.read(fs.readFileSync(cur))); }
+  const ALL = [...SPECIES, ...FAUNA], cell = 2 * Math.PI * planet.R / HW, out = {};
   for (let j = k; j < HH; j += n) {
     for (let i = 0; i < HW; i++) {
       planet.vesper.habitat(dirAt((i + 0.5) / HW, (j + 0.5) / HH, d), out, cell);
-      SPECIES.forEach((s, q) => { hab[5 * (j * HW + i) + q] = out[s.id]; });
+      ALL.forEach((s, q) => { hab[NH * (j * HW + i) + q] = out[s.id]; });
     }
     Atomics.add(progress, 1, 1);
   }
