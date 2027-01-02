@@ -116,6 +116,19 @@ const RIVERS = nameRivers(planet.flow.rivers, meta.radius).map((r) => {
 planet.update(0);
 orbit.face(planet.toWorld(LANDMARKS[0].dir), 4.3); orbit.yaw = orbit.goal.yaw; orbit.pitch = orbit.goal.pitch;
 orbit.update(0);
+// ?at=lat,lon[,alt][,look]: start at a spot instead (degrees; alt in metres over the sea,
+// the ground as drawn, exaggerated, default 60; look the heading, rad east of north, default 0).
+// The sun is set from the start view just below, so it is day there.
+{
+  const at = (params.get('at') || '').split(',').filter((v) => v !== '').map(Number);
+  if (at.length >= 2 && at.every(Number.isFinite)) {
+    const [lat, lon, alt = 60, look = 0] = at;
+    orbit.face(planet.toWorld(PlanetView.dirOf(lon, lat)), 1 + alt / planet.meta.radius);
+    orbit.yaw = orbit.goal.yaw; orbit.pitch = orbit.goal.pitch; orbit.distance = orbit.goal.distance;
+    orbit.goal.look = orbit.look = look; orbit.goal.tilt = orbit.tilt = 0.3;
+    orbit.update(0);
+  }
+}
 const sunBase = new THREE.Vector3().copy(planet.camera.position).normalize();
 {
   const right = new THREE.Vector3().crossVectors(new THREE.Vector3(0, 1, 0), sunBase).normalize();

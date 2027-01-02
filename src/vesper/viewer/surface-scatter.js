@@ -167,14 +167,23 @@ export class SurfaceScatter {
     if (!this.pending && (!this.asked || Math.hypot(cx - this.asked[0], cz - this.asked[1]) > 12 || this.asked[2] !== exag)) this.ask(cx, cz, exag);
     // the ground first: nothing new while its tiles are building (new copies mean new
     // shaders to compile, which hold up the frames the tiles are chosen in)
-    if (this.dirty && !this.building && !this.tiles.busy?.size && !this.tiles.queue?.length) this.rebuild();
+    // (but not for ever: while the camera moves near the ground the tiles are seldom all idle)
+    if (!this.dirty) this.dirtyFor = 0; else this.dirtyFor = (this.dirtyFor || 0) + dt;
+    if (this.dirty && !this.building && ((!this.tiles.busy?.size && !this.tiles.queue?.length) || this.dirtyFor > 1.5)) this.rebuild();
     for (const c of this.creatures) c.update?.(dt);
   }
 
   // the cells in reach not yet known: their ground, from the worker
   ask(cx, cz, exag) {
     this.asked = [cx, cz, exag]; this.dirty = true;
-    if (exag !== this.cellsExag) { this.cells.clear(); this.cellsExag = exag; this.dirty = true; }
+    if (exag !== this.cellsExag) {
+      // a new exaggeration moves the ground: what stands on the old one goes at once
+      // (else it hangs in the air, hundreds of metres up, until the new is built)
+      this.cells.clear(); this.cellsExag = exag; this.dirty = true;
+      for (const im of this.meshes.values()) { im.count = 0; im.visible = false; }
+      for (const cr of this.creatures) this.root.remove(cr.group);
+      this.creatures.length = 0;
+    }
     const want = [], dirs = [], d = new THREE.Vector3(), keep = new Set();
     KINDS.forEach((kd, s) => {
       if (kd.map && !(this.region.near[kd.id] > 0.004)) return;
@@ -231,6 +240,7 @@ export class SurfaceScatter {
 
   async rebuild() {
     this.building = true; this.dirty = false;
+    const ex = this.cellsExag;
     const byVar = new Map(), creatures = [], [cx, cz] = this.asked || [0, 0];
     for (const c of this.cells.values()) {
       if (!c) continue;
@@ -324,6 +334,11 @@ export class SurfaceScatter {
     }
     placed.shellback = this.creatures.length;
     this.stats = { placed, instances: total, tris: Math.round(tris), trisBy, dropped: dropped.size, cells: this.cells.size };
+    if (ex !== this.cellsExag) {   // the exaggeration changed while this was building: it stands on the old ground
+      for (const im of this.meshes.values()) { im.count = 0; im.visible = false; }
+      for (const cr of this.creatures) this.root.remove(cr.group);
+      this.creatures.length = 0; this.dirty = true;
+    }
     this.building = false;
   }
 

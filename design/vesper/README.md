@@ -590,10 +590,13 @@ loading screen says why.
     (distance over size, times the square root of their triangles: a 27 cm plant 30 m off before
     a boulder, a 风梳木 of ~35k triangles before a heap of stones at the same distance). A forested coast with a reef
     could otherwise draw 5–11 million. The small plants reach 30–40 m out. Nothing new is built while terrain tiles
-    are still loading. 叠甲兽 are skinned copies, each breathing in place.
+    are still loading, for up to 1.5 s. Changing 地形夸张 takes everything off the old ground at once
+    and rebuilds it on the new (before, it hung in the air, hundreds of metres up). 叠甲兽 are skinned copies, each breathing in place.
   - **Light:** the sun's colour through the air, plus the sky's light and the red ground's bounce
     (strong enough that a stone or a trunk against the sun keeps its form instead of going black).
-  - **Options:** `?assets=0` turns them off. The camera may now come down to 4 m above the drawn
+  - **Options:** `?assets=0` turns them off. `?at=lat,lon,alt,look` starts at a spot (degrees;
+    alt in metres over the sea, the ground as drawn with the exaggeration; look the heading in
+    radians east of north), with the sun up there, e.g. `?at=-7.7776,-13.5419,660,0.3`. The camera may now come down to 4 m above the drawn
     ground.
 - **植物:** the five generators run live in a worker. Every parameter has a slider, there are
   seed presets plus a random seed, and switches for roots, dew and the light LOD. The GLB button
