@@ -161,7 +161,7 @@ export class EcoPatches {
       all.sort((x, y) => far(y) - far(x));
       for (const [it, e] of all) {
         if (sum <= budget) break;
-        if (e.tier === IMP || e.tier === 2) continue;
+        if (e.tier === IMP) continue;
         const imp = this.ready(e.K.kd, e.v, IMP, p); if (!imp) continue;
         const k2 = `${e.K.kd.id}:${e.v}:${IMP}`;
         if (!byKey.has(k2)) byKey.set(k2, { K: e.K, v: e.v, tier: IMP, list: [], tpl: imp, per: 8 });
@@ -271,8 +271,13 @@ export class EcoPatches {
     const scene = new THREE.Scene(); scene.add(group, new THREE.AmbientLight(0xffffff, Math.PI));
     const cam = new THREE.OrthographicCamera(-hw, hw, y1, y0, -hw * 4, hw * 4); cam.position.set(0, 0, hw * 2); cam.lookAt(0, 0, 0);
     const r = this.renderer, prev = r.getRenderTarget(), cc = r.getClearColor(new THREE.Color()), ca = r.getClearAlpha(), sm = r.shadowMap.enabled;
+    // (metal-rough materials with no environment map go dark under an even light: their colour
+    // is taken as if not metal, for the capture only)
+    const metal = new Map();
+    group.traverse((o) => { if (o.isMesh) for (const m of [o.material].flat()) if (m.metalness > 0 && !metal.has(m)) { metal.set(m, m.metalness); m.metalness = 0; } });
     r.shadowMap.enabled = false; r.setRenderTarget(rt); r.setClearColor(0x000000, 0); r.clear(); r.render(scene, cam);
     r.setRenderTarget(prev); r.setClearColor(cc, ca); r.shadowMap.enabled = sm;
+    for (const [m, k] of metal) m.metalness = k;
     // the quads
     const P = [], N = [], UV = [], I = [];
     const quad = (ax, az, nx, nz, flip) => {
@@ -285,7 +290,10 @@ export class EcoPatches {
     geo.setAttribute('position', new THREE.Float32BufferAttribute(P, 3)); geo.setAttribute('normal', new THREE.Float32BufferAttribute(N, 3)); geo.setAttribute('uv', new THREE.Float32BufferAttribute(UV, 2)); geo.setIndex(I);
     // (a flat card takes the full sun on its face, where the crown it stands for shades most of
     // itself and lets light through its leaves: about 0.6 as bright, matched by eye at 100–400 m)
-    const mat = new THREE.MeshLambertMaterial({ map: rt.texture, alphaTest: 0.45, side: THREE.FrontSide, color: new THREE.Color(0.6, 0.6, 0.6) });
+    // (leaves that let the sun through — 风梳木's blades, translucent() in asset-plant.js — glow warm
+    // against it, which a card lit on its face does not: their impostor takes that warmth as its colour)
+    let glow = false; group.traverse((o) => { if (o.isMesh && [o.material].flat().some((m) => m.userData?.trans)) glow = true; });
+    const mat = new THREE.MeshLambertMaterial({ map: rt.texture, alphaTest: 0.45, side: THREE.FrontSide, color: glow ? new THREE.Color(0.95, 0.74, 0.42) : new THREE.Color(0.6, 0.6, 0.6) });
     this.hazeMat(mat);
     group.traverse((o) => { if (o.isInstancedMesh) o.dispose(); });
     return [{ name: 'impostor', geometry: geo, material: mat, subs: [{ m: new THREE.Matrix4(), c: [1, 1, 1] }] }];
