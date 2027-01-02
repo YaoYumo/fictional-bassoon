@@ -856,6 +856,27 @@ def fan_frame(P):
     return O, e1, e2, nrm, fan
 
 
+def clip_below(P, N, UV, I, c):
+    """Triangles below y = c, those across it clipped at it (new corners interpolated)."""
+    y = P[I][:, :, 1]; below = y < c
+    keep = I[below.all(1)]; cross = I[below.any(1) & ~below.all(1)]
+    P, N, UV = list(P), list(N), list(UV); out = [keep]
+    def mid(a, b):
+        f = (c - P[a][1]) / (P[b][1] - P[a][1])
+        P.append(P[a] + (P[b] - P[a]) * f); N.append(N[a] + (N[b] - N[a]) * f); UV.append(UV[a] + (UV[b] - UV[a]) * f)
+        return len(P) - 1
+    tris = []
+    for t in cross:
+        poly = []
+        for k in range(3):
+            a, b = t[k], t[(k + 1) % 3]
+            if P[a][1] < c: poly.append(a)
+            if (P[a][1] < c) != (P[b][1] < c): poly.append(mid(a, b))
+        for k in range(1, len(poly) - 1): tris.append([poly[0], poly[k], poly[k + 1]])
+    if tris: out.append(np.array(tris, np.int64))
+    return np.array(P), norm(np.array(N)), np.array(UV), np.vstack(out)
+
+
 def bake_foot(src, out, overlap=0.004, lods=(0.45, 0.14), TS=1024):
     """潮扇's holdfast and the stipe up to the fan's origin, as modelled: the red-brown pad gripping the
     rock, and the stipe rising out of it. Kept as a mesh (simplified by meshoptimizer), in the fan's
@@ -872,12 +893,33 @@ def bake_foot(src, out, overlap=0.004, lods=(0.45, 0.14), TS=1024):
     q = (P - O) @ R.T
     slab = np.abs(q[:, 1]) < 0.01 * H
     neck = float(np.median(np.hypot(q[slab, 0], q[slab, 2])))
-    # below the origin; near it only the stipe (the fan's own foot starts there, and would show as shards)
-    near = q[:, 1] > -0.04 * H
-    keep = (q[:, 1] < overlap * H) & (~near | (np.hypot(q[:, 0], q[:, 2]) < 1.35 * neck))
-    If = I[keep[I].all(1)]
+    # everything below the origin (just past it, inside the fan's sleeve): the holdfast and the whole
+    # stipe. The fan's blade only starts above (cut higher, it shows as shards).
+    # cut clean at y = overlap·H: triangles across it are clipped (the part below kept, its corners
+    # interpolated), so the stipe ends in a level edge inside the fan's sleeve
+    Nf0 = norm(Nv @ R.T); cut = overlap * H
+    q, Nf0, UV, If = clip_below(q, Nf0, UV, I, cut)
+    Nv = Nf0 @ R                                                           # (back to model axes for the common path below)
+    # the stipe's cross-section at the origin: a fat, kidney-shaped column, not round and not centred
+    # on the fan's origin (where the ribs meet, on its side). The fan's sleeve starts as this ellipse.
+    # its outline over the band the fan's sleeve covers (from a little below the origin to the cut):
+    # the centre, and the farthest reach in 32 directions round it (the sleeve follows this outline)
+    A_, B_, C_ = q[If[:, 0]], q[If[:, 1]], q[If[:, 2]]; seg = []
+    for yc in np.linspace(-0.02 * H, 0.9 * cut, 7):
+        for p1, p2 in ((A_, B_), (B_, C_), (C_, A_)):
+            cr = (p1[:, 1] < yc) != (p2[:, 1] < yc)
+            f = (yc - p1[cr, 1]) / (p2[cr, 1] - p1[cr, 1]); seg.append(p1[cr] + (p2[cr] - p1[cr]) * f[:, None])
+    seg = np.vstack(seg); seg = seg[np.hypot(seg[:, 0], seg[:, 2]) < 0.15 * H]
+    lo_s, hi_s = seg.min(0), seg.max(0)
+    neck_c = [float((lo_s[0] + hi_s[0]) / 2), float((lo_s[2] + hi_s[2]) / 2)]
+    neck_ab = [float((hi_s[0] - lo_s[0]) / 2), float((hi_s[2] - lo_s[2]) / 2)]
+    ang = np.arctan2(seg[:, 0] - neck_c[0], seg[:, 2] - neck_c[1]); rr_ = np.hypot(seg[:, 0] - neck_c[0], seg[:, 2] - neck_c[1])
+    nb_ = 32; bins = ((ang + np.pi) / (2 * np.pi) * nb_).astype(int) % nb_
+    outline = np.zeros(nb_); np.maximum.at(outline, bins, rr_)
+    outline = np.maximum(outline, np.roll(outline, 1)); outline = np.maximum(outline, np.roll(outline, -1))   # a little round
+    print(f'  stipe at the origin: centre {np.round(neck_c, 4)} from it, half-widths {np.round(neck_ab, 4)}, reach {outline.min():.4f}..{outline.max():.4f}')
     Nf = norm(Nv @ R.T)
-    used = np.unique(If); remap = -np.ones(len(P), np.int64); remap[used] = np.arange(len(used))
+    used = np.unique(If); remap = -np.ones(len(q), np.int64); remap[used] = np.arange(len(used))
     Pq, Nq, UVq, Iq = q[used], Nf[used], UV[used], remap[If]
     g = GLBWriter()
     # textures: the foot's charts, grown, and the rest bled from them
@@ -908,6 +950,8 @@ def bake_foot(src, out, overlap=0.004, lods=(0.45, 0.14), TS=1024):
     lo, hi = Pq.min(0), Pq.max(0)
     g.write(out, extras={
         'kind': 'vesper-foot', 'source_tris': int(len(If)), 'lod_tris': tris, 'neck': round(neck, 5),
+        'neck_c': [round(x_, 5) for x_ in neck_c], 'neck_ab': [round(x_, 5) for x_ in neck_ab],   # the stipe's section at the origin (x, z)
+        'neck_r': [round(float(x_), 5) for x_ in outline],   # its reach round neck_c, 32 directions: angle atan2(x, z) from -pi
         'min': lo.round(5).tolist(), 'max': hi.round(5).tolist(),
         'frame': 'the fan\'s (fan.glb extras): x along e1, y along e2, z along n, origin at the fan\'s origin; model units',
         'mesh': 'foot_LOD*: the holdfast and the stipe up to the fan\'s origin'})

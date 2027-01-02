@@ -52,13 +52,13 @@ export function make(opts = {}) {
         const base = FT ? (main ? [0, 0, 0] : add(mul(X, off0 * (1 + 0.15 * t)), [0, 0, dz0 * (1 + 0.15 * t)]))
           : main ? [0, 0.6, 0] : add(mul(X, off0 * (1 + 0.15 * t)), [0, 0.5, dz0 * (1 + 0.15 * t)]);
         // tested open and as it is now, so the count does not change with the tide
-        const O = add(base, [0, stipe, 0]), fanP = modelFan(F, O, X, Z, R0, open, mirror, rb), fanO = modelFan(F, O, X, Z, R0, 1, mirror, rb);
+        const O = add(base, [0, stipe, 0]), fanP = modelFan(F, O, X, Z, R0, open, mirror, rb, FT), fanO = modelFan(F, O, X, Z, R0, 1, mirror, rb, FT);
         const proxy = (fp) => { const pts = []; for (let j = 0; j <= 6; j++) for (let i = 0; i <= 10; i++) pts.push(fp(i / 10, 0.1 + 0.9 * j / 6)); return gridTris(pts, 11, 7); };
         const tris = proxy(fanP), trisO = proxy(fanO);
         if (crowd.fits(tris) && crowdOpen.fits(trisO)) { crowd.add(tris); crowdOpen.add(trisO); done = { X, Z, base, O, fanP }; }
       }
       if (!done) continue;
-      const { X, Z, base, O, fanP } = done, openP = modelFan(F, O, X, Z, R0, 1, mirror, rb);
+      const { X, Z, base, O, fanP } = done, openP = modelFan(F, O, X, Z, R0, 1, mirror, rb, FT);
       // the plant's height is the open fan's: closed, it stands lower
       for (let i = 0; i <= 16; i++) for (let j = 1; j <= 4; j++) { const y = openP(i / 16, j / 4)[1], y2 = fanP(i / 16, j / 4)[1]; openTop = max(openTop, y); nowTop = max(nowTop, y2); }
       // the stipe: in the fan's own material (the texture where its ribs meet), red-brown from the
@@ -160,7 +160,7 @@ export function make(opts = {}) {
 // the blade gathered round the stipe's axis like a shut umbrella, the ribs evened out so it comes to a
 // point, pleated along the modelled ribs deeply enough to take up the blade's width. In between the two
 // blend, the pleats deepening as the blade gathers. cm, like the rest of the generator.
-function modelFan(F, O, X, Z, R0, open, mirror, rb = 0) {
+function modelFan(F, O, X, Z, R0, open, mirror, rb = 0, FT = null) {
   const k = R0 / Math.max(...F.rib_len), span = F.amax - F.amin, lean = (F.amin + F.amax) / 2;
   const meanRib = F.rib_len.reduce((a, b) => a + b, 0) / F.rib_len.length, Rc = 0.78 * meanRib * k;
   const o0 = smooth(0, 1, open), Xs = mirror ? mul(X, -1) : X;
@@ -199,7 +199,19 @@ function modelFan(F, O, X, Z, R0, open, mirror, rb = 0) {
     const want = mix(TAU * 0.94 * girth / max(1e-6, rr * span), 1, o);      // the width left, as a share of the blade's
     const fold = clip(want, 0, 0.985), depth = tri * seg * Math.sqrt(1 - fold * fold) * 0.5;
     const nrm = unit(add(mul(radial, 1 - o), mul(Z, o + 1e-3)));
-    return add(add(O, add(mul(pc, 1 - o), mul(po, o))), mul(nrm, depth));
+    const p = add(add(O, add(mul(pc, 1 - o), mul(po, o))), mul(nrm, depth));
+    if (!FT) return p;
+    // on the modelled stipe: the foot is a closed ring round the stipe's own section (an ellipse, off
+    // to the side of where the ribs meet), just outside it, blending into the fan above
+    const w = 1 - smooth(0, 0.13, v);
+    if (w <= 0) return p;
+    // round the stipe's outline (its reach in 32 directions, in the foot's own unmirrored frame), a little outside
+    const pe = (u - 0.5) * TAU, dx = mirror ? -S(pe) : S(pe), dz = C(pe), nr = FT.neck_r, nb = nr.length;
+    const t = ((Math.atan2(dx, dz) + PI) / TAU) * nb - 0.5, i0 = ((Math.floor(t) % nb) + nb) % nb, ft = t - Math.floor(t);
+    const reach = mix(nr[i0], nr[(i0 + 1) % nb], ft) * k * 1.08 + 0.02 * Rc;
+    const e = add(add(O, add(mul(X, FT.neck_c[0] * k + dx * reach), mul(Z, FT.neck_c[1] * k + dz * reach))),
+      mul(Y, Rc * 1.05 * v - FT.neck_ab[1] * k * 0.6 * w));   // dipping a little over the stipe's top
+    return lerp3(p, e, w);
   };
 }
 

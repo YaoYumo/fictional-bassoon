@@ -161,12 +161,17 @@ The first one is 风梳木 (`windHarp`).
     - in between, the two blend and the pleats deepen.
 
     The size is the open form's, so closed it stands lower. The dew stays generated.
-    **The holdfast and stipe are the model's** (`tidalVane/foot.glb`, 1646 / 512 triangles): the
-    red-brown pad and the stipe up to the fan's origin, cut from the same upload. Near the origin only
-    the stipe is kept, not the shards of the fan's own foot. It is stored in the fan's frame (x along
-    e1, y along e2, z along n; `bake_foot`, which shares `fan_frame` with `bake_fan`), so one copy goes
-    under each fan with that fan's own transform, the pad a little sunk into the ground. The extras
-    give the neck's radius, and the fan's rays start from a ring that size (not a point).
+    **The holdfast and stipe are the model's** (`tidalVane/foot.glb`, 1851 / 575 triangles): the
+    red-brown pad and the stipe up to the fan's origin, cut from the same upload. Everything below the
+    origin is kept, and triangles crossing the cut (0.4% of the height above it) are clipped cleanly
+    (`clip_below`), so the stipe keeps its full section and never shows as strands. It is stored in
+    the fan's frame (x along e1, y along e2, z along n; `bake_foot`, which shares `fan_frame` with
+    `bake_fan`), so one copy goes under each fan with that fan's own transform, the pad a little sunk
+    into the ground. The stipe there is not round but a wide, off-centre kidney shape (about 13 × 7 cm
+    in model units), so the extras carry its outline: `neck_c` (centre), `neck_ab` (half-widths) and
+    `neck_r` (its reach in 32 directions round the centre). The fan's bottom 13% blends into a sleeve
+    that follows that outline, a little wider (×1.08 + 2% of the fan), so the stipe is inside it
+    all the way round, with no gap and no skirt.
     Without foot.glb, the generated holdfast and `Stipe_n` come back. Right at the foot the fan is always the closed sleeve round
     the stipe's top, opening out above it, so there is no break at the joint at any tide. The bake
     keeps the card solid below 10% of its height (the modelled foot narrows to nothing there).
@@ -232,6 +237,14 @@ toggles) and `flora.show(id)` hands them to their own `build`.
   For any slit still left, the rock material (`scanSkin`) is double-sided and
   keeps the outward normal on back faces, lifting them to a stone tone, so those show as rock, not
   as dark flecks.
+
+  Colour: the scan is a neutral grey (mean linear 0.10 / 0.08 / 0.07); Vesper's ground is an iron
+  regolith. Each placed stone is tinted per instance, following the same rule as the terrain's drawn
+  stones (ground-detail.js): three in four are the ground's own iron-stained rock (green ×0.81–0.87,
+  blue ×0.64–0.74), and one in four is a grey-blue rim rock or dark basalt (×0.84 / 0.88 / 0.98,
+  darker). `scanSkin` also settles a thin red dust (linear 0.20 / 0.095 / 0.05) on the faces that
+  look up in world space, up to 32%. The viewer's ground under the stones is a regolith tone
+  (`#54392c`).
 - **叠甲兽** (`fauna/shellback/shellback.glb`): the skinned eight-legged walker (36 joints), 0.98 m,
   with its clips (Eight-leg Crawl, idle). The bake keeps the original rig and animations and only
   shrinks the textures to 2K JPEG. 绕圈行走 walks it on a circle at the speed the feet set (measured

@@ -557,10 +557,23 @@ if (fs.existsSync(tvFan)) {
       assert.equal(q.inst.filter((it) => it.part === 'foot').length, nf, `${seed}: a foot under each fan`);
       assert.ok(q.bounds[1] >= 0 && q.bounds[1] < 1e-6);
       const f1 = q.M.find((m) => m.name === 'Fan_1'), m = q.inst[0].m;
-      const neckTop = [m[12] + m[4] * foot.max[1], m[13] + m[5] * foot.max[1], m[14] + m[6] * foot.max[1]];
-      // the fan's foot is a ring the neck's size round the stipe's top
-      let gap = 1e9; for (let i = 0; i < f1.p.length; i += 3) gap = Math.min(gap, Math.abs(Math.hypot(f1.p[i] - neckTop[0], f1.p[i + 1] - neckTop[1], f1.p[i + 2] - neckTop[2]) - foot.neck * Math.hypot(m[0], m[1], m[2])));
-      assert.ok(gap < 0.0015, `${seed}/${o}: the fan's foot ${(gap * 1000).toFixed(1)} mm off the stipe top`);
+      // the fan's foot is a sleeve round the stipe's own outline at the cut (neck_r about neck_c, in the
+      // foot's frame): in every direction it reaches past the stipe, without flaring into a skirt
+      const loc = (i) => { const d = [f1.p[i] - m[12], f1.p[i + 1] - m[13], f1.p[i + 2] - m[14]]; return [0, 1, 2].map((j) => (m[4 * j] * d[0] + m[4 * j + 1] * d[1] + m[4 * j + 2] * d[2]) / (m[4 * j] ** 2 + m[4 * j + 1] ** 2 + m[4 * j + 2] ** 2)); };
+      const L = []; for (let i = 0; i < f1.p.length; i += 3) L.push(loc(i));
+      const y0 = Math.min(...L.map((v) => v[1])), nb = 16, reach = new Array(nb).fill(-1), nr = foot.neck_r, R = foot.neck_r.length;
+      for (const v of L) if (v[1] < y0 + 0.01) {
+        const x = v[0] - foot.neck_c[0], z = v[2] - foot.neck_c[1], b = Math.min(nb - 1, Math.floor((Math.atan2(x, z) + Math.PI) / (2 * Math.PI) * nb));
+        reach[b] = Math.max(reach[b], Math.hypot(x, z));
+      }
+      let filled = 0;
+      for (let b = 0; b < nb; b++) if (reach[b] >= 0) {
+        filled++;
+        const need = Math.max(nr[(b * 2) % R], nr[(b * 2 + 1) % R]);
+        assert.ok(reach[b] >= need * 0.98, `${seed}/${o}: the fan's foot inside the stipe (${reach[b].toFixed(4)} < ${need.toFixed(4)})`);
+      }
+      assert.ok(filled >= 12, `${seed}/${o}: the fan's foot goes round the stipe (${filled}/${nb})`);
+      assert.ok(Math.max(...reach) < Math.max(...nr) * 1.5, `${seed}/${o}: no skirt`);
       const padLow = m[13] + m[5] * foot.min[1];
       assert.ok(padLow < 0 && padLow > -0.004, `${seed}/${o}: the pad ${(padLow * 1000).toFixed(1)} mm into the ground`);
     }

@@ -18,7 +18,7 @@ const triOf = (g) => (g.index ? g.index.count : g.attributes.position.count) / 3
 // ---------------------------------------------------------------- 石块
 const rocks = {
   id: 'rocks', zh: '石块', en: 'Rocks', kind: 'ground', tint: '#8a7d70',
-  size: [0.03, 1.4], groundColor: '#4a4039',
+  size: [0.03, 1.4], groundColor: '#54392c',
   about: ['潮间带、河滩与坡脚的碎石', '21 块原模型石头按种子散布：少数大石，小石挤在它们周围，各自转向、微倾、半埋进地面，互不穿插。'],
   defaults: { seed: 21, count: 28, spread: 1.1, size: 2.5, sink: 0.15, clump: 0.6, layout: false, lod: 0 },
   seeds: [21, 7, 390, 1204, 66, 5150],
@@ -82,7 +82,12 @@ const rocks = {
       list.forEach((q, n) => {
         E.set(q.tilt[0], q.yaw, q.tilt[1], 'YXZ'); Q.setFromEuler(E);
         inst.setMatrixAt(n, M.compose(P.fromArray(q.p), Q, S.setScalar(q.s)));
-        const t = g(0.82, 1.08); inst.setColorAt(n, c.setRGB(t, t * g(0.97, 1.02), t * g(0.95, 1.0)));
+        // the scan is a neutral grey; on Vesper the stones are the ground's own iron-stained rock, and one
+        // in four a grey-blue rim rock or dark basalt (as the terrain's drawn stones: ground-detail.js)
+        const t = g(0.8, 1.05);
+        if (g() < 0.25) { const d = g(0.8, 1.0); c.setRGB(t * d * 0.84, t * d * 0.88, t * d * 0.98); }
+        else { const r = g(0, 1); c.setRGB(t, t * (0.87 - 0.06 * r), t * (0.74 - 0.1 * r)); }
+        inst.setColorAt(n, c);
       });
       inst.instanceMatrix.needsUpdate = true; inst.instanceColor.needsUpdate = true;
       inst.computeBoundingSphere(); inst.computeBoundingBox();
@@ -183,7 +188,13 @@ function scanSkin(m) {
     sh.fragmentShader = sh.fragmentShader.replace('#include <normal_fragment_begin>',
       THREE.ShaderChunk.normal_fragment_begin.replace('float faceDirection = gl_FrontFacing ? 1.0 : - 1.0;', 'float faceDirection = 1.0;'))
       // through a pinhole the far wall's inside shows, in the stone's own shadow: lift it to a stone tone
-      .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\n  if (!gl_FrontFacing) totalEmissiveRadiance += diffuseColor.rgb * 0.5;');
+      // the regolith's red dust settled on the upward faces (world up, after the normal map), thin and patchy
+      .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
+  { vec3 nW = inverseTransformDirection(normal, viewMatrix);
+    float up = smoothstep(0.35, 0.95, nW.y) * (gl_FrontFacing ? 1.0 : 0.0);
+    float lum = dot(diffuseColor.rgb, vec3(0.3, 0.55, 0.15));
+    diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.20, 0.095, 0.05) * (0.7 + 2.0 * lum), up * 0.32); }
+  if (!gl_FrontFacing) totalEmissiveRadiance += diffuseColor.rgb * 0.5;`);
   };
   k.customProgramCacheKey = () => 'vesper-scan-skin';
   skinned.set(m, k); return k;
