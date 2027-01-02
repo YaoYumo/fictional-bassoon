@@ -1,0 +1,53 @@
+{
+  "about": "The dense ecologies (tools/vesper/bake-eco-patches.js reads this and writes eco-patches.json). Each: a centre (degrees), a radius (m), and what grows there: a kind of surface-scatter.js KINDS, the spacing of its grid (m), its chance a cell (the kind's own ground gate still applies), optionally a colony [min, max, radius m] and `lines` (盐窗囊 along the salt crust's cracks). `view`: where the landmark's click flies to (m east, m south of the centre, m over the ground, heading rad east of north).",
+  "patches": [
+    {
+      "id": "fogGrove", "zh": "风梳木雾林", "note": "迎风坡雾带里的一片风梳木林，林下滴水处长铜卷叶，坡脚散着大石",
+      "lat": 48.3041, "lon": -127.459, "radius": 160,
+      "mix": [
+        { "kind": "windHarp", "spacing": 10, "p": 0.85 },
+        { "kind": "copperCoil", "spacing": 4.5, "p": 0.5, "colony": [3, 6, 1.1], "habitat": { "windHarp": 1 } },
+        { "kind": "rocks", "spacing": 28, "p": 0.45 }
+      ],
+      "view": [0, 230, 30, 0]
+    },
+    {
+      "id": "tideFlat", "zh": "潮扇礁坪", "note": "玄武岩潮间带上成片的潮扇，外侧礁石滩，叠甲兽在低潮线上吃潮扇",
+      "lat": 23.742, "lon": -13.8935, "radius": 140,
+      "mix": [
+        { "kind": "tidalVane", "spacing": 3, "p": 0.9, "colony": [3, 8, 1.0] },
+        { "kind": "reef", "spacing": 7, "p": 0.9 },
+        { "kind": "shellback", "spacing": 12, "p": 0.85 },
+        { "kind": "copperCoil", "spacing": 4, "p": 0.45, "colony": [2, 5, 1.0] }
+      ],
+      "view": [0, 0, 25, 0]
+    },
+    {
+      "id": "shellBeach", "zh": "叠甲兽石滩", "note": "暖流岸边的卵石滩，一群叠甲兽晒太阳",
+      "lat": 27.2819, "lon": -12.1155, "radius": 120,
+      "mix": [
+        { "kind": "shellback", "spacing": 9, "p": 0.9 },
+        { "kind": "reef", "spacing": 7, "p": 0.8 },
+        { "kind": "tidalVane", "spacing": 3, "p": 0.5, "colony": [3, 7, 1.0] }
+      ],
+      "view": [0, 0, 20, 0]
+    },
+    {
+      "id": "frostMeadow", "zh": "霜绒毯雪线", "note": "积雪下缘的融水沟边，霜绒毯连成毯子，其间是冻裂的石块",
+      "lat": 59.566, "lon": 6.0928, "radius": 110,
+      "mix": [
+        { "kind": "frostWeave", "spacing": 3.6, "p": 0.85, "colony": [4, 9, 0.9] },
+        { "kind": "rocks", "spacing": 16, "p": 0.55 }
+      ],
+      "view": [0, 160, 18, 0]
+    },
+    {
+      "id": "saltCracks", "zh": "盐窗囊裂纹", "note": "盐壳的多边形裂纹里，盐窗囊排成一条条红线",
+      "lat": 10.014, "lon": 66.5845, "radius": 100,
+      "mix": [
+        { "kind": "saltWindow", "spacing": 2.2, "p": 0.9, "colony": [3, 8, 1.2], "lines": 14 }
+      ],
+      "view": [0, 140, 12, 0]
+    }
+  ]
+}

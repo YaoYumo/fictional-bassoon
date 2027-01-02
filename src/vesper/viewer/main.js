@@ -15,6 +15,8 @@ import { hazeFor } from './atmosphere.js';
 import { FLORA } from '../flora/index.js';
 import { nameRivers } from '../rivers.js';
 import { SurfaceScatter } from './surface-scatter.js';
+import { EcoPatches } from './eco-patches.js';
+import { AutoAir } from './weather.js';
 
 const $ = (id) => document.getElementById(id);
 const fmt = (n, d = 0) => n.toLocaleString('zh-CN', { maximumFractionDigits: d, minimumFractionDigits: d });
@@ -43,9 +45,10 @@ const plantOrbit = new Orbit(flora.camera, canvas, { distance: 1, yaw: 0.65, pit
 plantOrbit.enabled = false;
 let mode = 'planet';
 
+let pixelCap = 2;   // (the 流畅度 preset below)
 function resize() {
   const w = innerWidth, h = innerHeight;
-  renderer.setPixelRatio(Math.min(devicePixelRatio, 2)); renderer.setSize(w, h, false);
+  renderer.setPixelRatio(Math.min(devicePixelRatio, pixelCap)); renderer.setSize(w, h, false);
   for (const c of [planet.camera, flora.camera]) { c.aspect = w / h; c.updateProjectionMatrix(); }
 }
 addEventListener('resize', resize); resize();
@@ -70,8 +73,12 @@ const vol = new VolumeClouds(renderer, planet);
 const scatter = new SurfaceScatter(planet, tiles, flora);
 scatter.start().catch((e) => console.warn('surface assets unavailable', e.message));
 if (params.get('assets') === '0') { scatter.enabled = false; $('opt-assets').checked = false; }
-$('opt-assets').addEventListener('input', (e) => { scatter.enabled = e.target.checked; });
-window.vesper = { planet, vol, tiles, orbit, arcs, flora, plantOrbit, scatter, THREE };   // for poking at from the console
+// the dense ecologies, always where they are (eco-patches.js)
+const eco = new EcoPatches(planet, scatter, renderer);
+const ecoReady = eco.load().catch((e) => { console.warn('dense ecologies unavailable', e.message); return []; });
+$('opt-assets').addEventListener('input', (e) => { scatter.enabled = eco.enabled = e.target.checked; });
+if (!scatter.enabled) eco.enabled = false;
+window.vesper = { planet, vol, tiles, orbit, arcs, flora, plantOrbit, scatter, eco, THREE };   // for poking at from the console
 $('loading-text').textContent = '编译着色器…';
 const meta = planet.meta;
 $('facts').textContent = [
@@ -112,12 +119,29 @@ const RIVERS = nameRivers(planet.flow.rivers, meta.radius).map((r) => {
   return river;
 });
 
+// the dense ecologies (eco-patches.js): a name on each from a few hundred km
+// down; a click flies down to where it is best seen from
+const ECO = [], ZH = { windHarp: '风梳木', copperCoil: '铜卷叶', tidalVane: '潮扇', frostWeave: '霜绒毯', saltWindow: '盐窗囊', shellback: '叠甲兽', rocks: '石块', reef: '礁石' };
+let flyLook = null;
+ecoReady.then((list) => {
+  for (const p of list) {
+    const what = Object.entries(p.count).map(([k, n]) => `${ZH[k] ?? k} ${fmt(n)}`).join('、');
+    const note = `${p.note}。半径 ${p.radius} m，${what}；${lonLat(p.lon, p.lat)}`;
+    const el = document.createElement('div'); el.className = 'label eco'; el.textContent = p.zh; el.title = note;
+    el.addEventListener('click', () => {
+      const v = p.view; orbit.face(planet.toWorld(PlanetView.dirOf(v.lon, v.lat)), 1 + v.alt / meta.radius);
+      flyLook = { look: v.look, tilt: 0.3 }; showReadout(p.A, { name: `${p.zh}（密集生态）`, note });
+    });
+    $('labels').appendChild(el); ECO.push({ el, dir: p.A });
+  }
+});
+
 // start facing the drowned crater, the sun from the upper left
 planet.update(0);
 orbit.face(planet.toWorld(LANDMARKS[0].dir), 4.3); orbit.yaw = orbit.goal.yaw; orbit.pitch = orbit.goal.pitch;
 orbit.update(0);
 // ?at=lat,lon[,alt][,look]: start at a spot instead (degrees; alt in metres over the sea,
-// the ground as drawn, exaggerated, default 60; look the heading, rad east of north, default 0).
+// default 60; look the heading, rad east of north, default 0).
 // The sun is set from the start view just below, so it is day there.
 {
   const at = (params.get('at') || '').split(',').filter((v) => v !== '').map(Number);
@@ -141,11 +165,40 @@ function setSun(deg) {
 
 const U = planet.uniforms, bind = (id, fn) => { const el = $(id); const go = () => fn(el); el.addEventListener('input', go); go(); };
 bind('opt-clouds', (el) => { U.cloudShadow.value = el.checked ? 1 : 0; });
-bind('opt-vol', (el) => { $('vol-note').textContent = !vol.supported ? '这块显卡/浏览器不支持浮点渲染目标，只能用平面云。' : el.value === 'auto' ? '拉近到约 3 个星球半径以内时渐变成体积云，远处用平面云。' : ''; });
-bind('opt-volq', (el) => vol.setQuality(el.value));
-// how much of the cloud is drawn as a volume: near the planet, or always, or never
+// 流畅度: one preset sets everything that costs frames. The screen's pixel
+// ratio; the ground mesh (the most screen pixels between two vertices,
+// terrain-tiles.js); how far out the near-ground detail goes (a share of the
+// visibility, 10–160 km); the volume clouds (near the planet, or only the flat
+// deck) and their resolution; the surface assets' triangle budget and reach
+// (surface-scatter.js), and how far off the dense ecologies are drawn
+// (eco-patches.js). ?tilepx= and ?range= still override their parts.
+const PERF = {
+  ultra:    { zh: '极致', pr: 2,    px: 3, range: 1.5,  vol: 'auto', volq: 'high',   budget: 4e6,   reach: 1.25, eco: 6000 },
+  high:     { zh: '高',   pr: 2,    px: 3, range: 1.0,  vol: 'auto', volq: 'medium', budget: 2.5e6, reach: 1,    eco: 4000 },
+  standard: { zh: '标准', pr: 1.5,  px: 4, range: 0.75, vol: 'auto', volq: 'medium', budget: 1.8e6, reach: 0.85, eco: 3000 },
+  smooth:   { zh: '流畅', pr: 1.25, px: 5, range: 0.5,  vol: 'auto', volq: 'medium', budget: 1.2e6, reach: 0.7,  eco: 2000 },
+  saver:    { zh: '最省', pr: 1,    px: 8, range: 0.35, vol: 'off',  volq: 'medium', budget: 0.6e6, reach: 0.55, eco: 1200 },
+};
+let perf = PERF.high;
+// 自动 能见度 / 雾层: from the region and the weather where the camera is (weather.js), following it
+const autoAir = new AutoAir(planet);
+let airNow = null;
+if (params.get('perf') && PERF[params.get('perf')]) $('opt-perf').value = params.get('perf');
+bind('opt-perf', (el) => {
+  perf = PERF[el.value] || PERF.high;
+  pixelCap = perf.pr; resize();
+  tiles.pixels = params.get('tilepx') ? Number(params.get('tilepx')) : perf.px;
+  vol.setQuality(perf.volq);
+  scatter.budget = perf.budget; scatter.reachK = perf.reach;
+  eco.far = perf.eco; eco.budget = perf.budget * 0.5;
+  $('perf-note').textContent = `每 ${tiles.pixels} 像素一个地面顶点，近地细节到能见度的 ${Math.round(perf.range * 100)}%，`
+    + (!vol.supported ? '（这块显卡不支持体积云）' : perf.vol === 'off' ? '只用平面云，' : `拉近时渐变成体积云（${perf.volq === 'high' ? '3/4' : '半'}分辨率），`)
+    + `地表资产至多 ${fmt(perf.budget / 1e6, 1)} M 三角形，密集生态 ${fmt(perf.eco / 1000, 1)} km 内可见。`;
+  airAndRange();
+});
+// how much of the cloud is drawn as a volume: near the planet, or never
 function volAmount() {
-  const mode = $('opt-vol').value;
+  const mode = perf.vol;
   if (!vol.supported || mode === 'off' || !$('opt-clouds').checked) return 0;
   if (mode === 'on') return 1;
   return 1 - THREE.MathUtils.smoothstep(planet.camera.position.length(), 2.2, 3.0);
@@ -155,29 +208,28 @@ bind('opt-labels', (el) => { for (const m of LANDMARKS) m.el.hidden = !el.checke
 bind('opt-rivers', (el) => { U.riverMark.value = el.checked ? 1 : 0; for (const r of RIVERS) r.el.hidden = r.srcEl.hidden = r.mouthEl.hidden = !el.checked; });
 if (params.get('flow') === '1') $('opt-flow').checked = true;
 bind('opt-flow', (el) => { U.flowShow.value = el.checked ? 1 : 0; });
-if (params.get('tilepx')) { const sel = $('opt-mesh'), v = params.get('tilepx'); if (![...sel.options].some((o) => o.value === v)) sel.add(new Option(`${v} 像素一个顶点`, v)); sel.value = v; }
-bind('opt-mesh', (el) => { tiles.pixels = Number(el.value); });
 // how far one sees over the ground and the sea (atmosphere.js: the low haze,
 // next to none close by, full from some way off), and the near-ground
 // tiles with it: full detail out to the visibility ("auto"), and coarser the
 // deeper in the haze (terrain-tiles.js), so a hazier day draws fewer triangles
-if (params.get('range')) $('opt-range').value = params.get('range');
 if (params.get('vis')) { const sel = $('opt-vis'), v = params.get('vis'); if (![...sel.options].some((o) => o.value === v)) sel.add(new Option(`${v} km`, v)); sel.value = v; }
 function airAndRange() {
-  const V = Number($('opt-vis').value) * 1000, fog = hazeFor(V, Number($('opt-fogh').value)), rv = $('opt-range').value;
+  const va = $('opt-vis').value, fa = $('opt-fogh').value;
+  const V = va === 'auto' ? (airNow?.V ?? 10000) : Number(va) * 1000, H = fa === 'auto' ? (airNow?.H ?? 300) : Number(fa);
+  const fog = hazeFor(V, H), rv = params.get('range');
   U.hazeB.value = fog.b; U.hazeS.value.x = fog.s; U.hazeS.value.y = fog.r; U.hazeS.value.z = fog.H; tiles.fog = fog;
-  const km = rv === 'auto' ? Math.min(160, Math.max(10, V / 1000)) : Number(rv);
+  const km = rv ? Number(rv) : Math.min(160, Math.max(10, V / 1000 * perf.range));
   tiles.range = km > 0 ? km * 1000 : Infinity;
-  $('range-note').textContent = `雾从约 ${fmt(fog.s / 1000, 1)} km 处开始出现，约 ${fmt((fog.s + fog.r) / 1000, 1)} km 处达到最浓；`
-    + (rv === 'auto' ? `近地细节跟随能见度到 ${fmt(km)} km，` : km > 0 ? `近地细节到 ${fmt(km)} km，` : '近地细节不限，')
-    + '雾越深处地面网格越粗（看不见的细节不画），1 km 内略加密。能见度越低越流畅。';
+  scatter.visibility = V; eco.visibility = V;
+  const txt = (va === 'auto' || fa === 'auto' ? `此地 ${airNow?.info ?? '…'}：` : '') + `能见度约 ${fmt(V / 1000, V < 10000 ? 1 : 0)} km，雾层约 ${fmt(Math.round(H))} m；`
+    + `雾从约 ${fmt(fog.s / 1000, 1)} km 处开始出现；近地细节到 ${fmt(km)} km，雾越深处地面网格越粗。`;
+  if ($('range-note').textContent !== txt) $('range-note').textContent = txt;
 }
 if (params.get('fogh')) { const sel = $('opt-fogh'), v = params.get('fogh'); if (![...sel.options].some((o) => o.value === v)) sel.add(new Option(`${v} m`, v)); sel.value = v; }
 bind('opt-vis', airAndRange);
 bind('opt-fogh', airAndRange);
-bind('opt-range', airAndRange);
-if (params.get('exag')) $('opt-exag').value = params.get('exag');
-bind('opt-exag', (el) => { planet.setExag(Number(el.value)); $('v-exag').textContent = `×${el.value}`; });
+// 地形夸张 is off: the ground as it is (?exag= for a look)
+planet.setExag(Number(params.get('exag') || 1));
 bind('opt-cover', (el) => { U.cover.value = Number(el.value); $('v-cover').textContent = `${Math.round(el.value * 100)}%`; });
 bind('opt-relief', (el) => { U.relief.value = Number(el.value); $('v-relief').textContent = el.value; });
 bind('opt-sun', (el) => setSun(Number(el.value)));
@@ -371,6 +423,7 @@ function placeLabels() {
   // from orbit the labels stand ~12 km up, as before; low down a few metres
   const lift = THREE.MathUtils.clamp(alt * 0.01, 2 / meta.radius, 0.012);
   if ($('opt-labels').checked) for (const m of LANDMARKS) place(m.el, m.dir, lift);
+  for (const m of ECO) { if ($('opt-labels').checked && alt < 0.12) place(m.el, m.dir, lift * 0.5); else m.el.style.display = 'none'; }
   if (!$('opt-rivers').checked) return;
   camDir.copy(U.camPos.value).normalize();
   const close = alt < 0.25, ends = alt < 1.2;
@@ -390,6 +443,7 @@ let last = performance.now();
 renderer.setAnimationLoop(() => {
   const now = performance.now(), dt = Math.min(0.1, (now - last) / 1000); last = now;
   if (mode === 'planet') {
+    if (flyLook && orbit.near > 0.05) { orbit.goal.look = flyLook.look; orbit.goal.tilt = flyLook.tilt; flyLook = null; }
     orbit.update(dt);
     planet.update(dt, { spinRate: $('opt-spin').checked ? Math.PI * 2 / 90 : 0, cloudRate: 0.0005 });
     groundUnder();
@@ -397,6 +451,10 @@ renderer.setAnimationLoop(() => {
     tiles.update(planet.camera, planet.uniforms.exag.value, renderer.getDrawingBufferSize(size).y);
     arcs.update(dt);
     scatter.update(dt, U.camPos.value, planet.ground ?? 1, U.exag.value);
+    eco.update(dt, U.camPos.value, U.exag.value);
+    // 自动 visibility: the region and the weather under the camera
+    airNow = autoAir.update(dt, camDir.copy(U.camPos.value).normalize());
+    airAndRange();
     renderer.shadowMap.enabled = false;
     // the flat deck hands over to the volume as the camera comes in
     const va = volAmount();

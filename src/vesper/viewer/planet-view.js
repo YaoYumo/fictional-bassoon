@@ -932,8 +932,9 @@ export class PlanetView {
     heightTex.wrapS = THREE.RepeatWrapping; heightTex.minFilter = THREE.LinearFilter; heightTex.magFilter = THREE.LinearFilter;
     heightTex.generateMipmaps = false; heightTex.needsUpdate = true;
     this.hab = { a: ha, b: hb, w: ha.w, h: ha.h };
+    this.cloudPx = cloud;   // (weather.js: the cloud over a place, for the visibility)
     // where the clouds may gather and where the fog lies, from these heights (row 0 north; the texture's v = 1 is north)
-    const cli = climate(H, w, h), flip = new Uint8Array(cli.data.length), rowB = cli.w * 2;
+    const cli = this.climate = climate(H, w, h), flip = new Uint8Array(cli.data.length), rowB = cli.w * 2;
     for (let j = 0; j < cli.h; j++) flip.set(cli.data.subarray(j * rowB, (j + 1) * rowB), (cli.h - 1 - j) * rowB);
     const climateTex = new THREE.DataTexture(flip, cli.w, cli.h, THREE.RGFormat, THREE.UnsignedByteType);
     climateTex.wrapS = THREE.RepeatWrapping; climateTex.minFilter = THREE.LinearMipmapLinearFilter; climateTex.magFilter = THREE.LinearFilter;
@@ -946,7 +947,7 @@ export class PlanetView {
       habA: { value: texFromBitmap(ha.bmp, THREE.NoColorSpace) }, habB: { value: texFromBitmap(hb.bmp, THREE.NoColorSpace) },
       cloudMap: { value: seamlessClouds(cloud) }, climateMap: { value: climateTex },
       sunDir: { value: new THREE.Vector3() }, camPos: { value: new THREE.Vector3() },
-      radiusM: { value: meta.radius }, texW: { value: w }, texH: { value: h }, exag: { value: 3 }, relief: { value: 5 }, lodK: { value: new THREE.Vector4(0, 3, 1, 1e9) }, lodF: { value: new THREE.Vector4(0, 0, 1, 0) }, hazeS: { value: new THREE.Vector4(0, 1e-3, 300, 0) }, lodG: { value: new THREE.Vector2(300, 0) },
+      radiusM: { value: meta.radius }, texW: { value: w }, texH: { value: h }, exag: { value: 1 }, relief: { value: 5 }, lodK: { value: new THREE.Vector4(0, 3, 1, 1e9) }, lodF: { value: new THREE.Vector4(0, 0, 1, 0) }, hazeS: { value: new THREE.Vector4(0, 1e-3, 300, 0) }, lodG: { value: new THREE.Vector2(300, 0) },
       cloudShift: { value: 0 }, cloudTime: { value: 0 }, cover: { value: 1 }, cloudShadow: { value: 1 }, cloudAlt: { value: 0 }, habOn: { value: 0 },
       habMaskA: { value: new THREE.Vector3(1, 1, 1) }, habMaskB: { value: new THREE.Vector3(1, 1, 1) },
       tint0: { value: tint('copperCoil') }, tint1: { value: tint('windHarp') }, tint2: { value: tint('tidalVane') }, tint3: { value: tint('frostWeave') }, tint4: { value: tint('saltWindow') }, tint5: { value: tint('shellback') },
@@ -986,7 +987,7 @@ export class PlanetView {
     this.sky = new THREE.Mesh(new THREE.SphereGeometry(1, 48, 24), new THREE.ShaderMaterial({ uniforms: this.skyUniforms, vertexShader: SKY_VS, fragmentShader: SKY_FS, side: THREE.BackSide, depthWrite: false, depthTest: false }));
     this.sky.renderOrder = -10; this.sky.frustumCulled = false; this.sky.visible = false; this.scene.add(this.sky);
     this.tilt.rotation.z = meta.axialTilt;
-    this.setExag(3);
+    this.setExag(1);
     onProgress(1, 'shaders');
   }
 

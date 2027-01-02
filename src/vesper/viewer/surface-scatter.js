@@ -91,6 +91,9 @@ export class SurfaceScatter {
     this.sun = new THREE.DirectionalLight(0xffffff, 0); this.sky = new THREE.HemisphereLight(0x8fb0ff, 0x4a2a1a, 0);
     view.scene.add(this.sun, this.sun.target, this.sky);
     this.enabled = true; this.maxAlt = 1500; this.budget = 2.5e6;
+    // (the 流畅度 preset: how far each kind reaches and where its light LOD begins, as a share;
+    // the visibility caps the reach: past ~1.5 of it the haze hides all; eco-patches.js: grounds left alone)
+    this.reachK = 1; this.visibility = 1e5; this.exclusions = [];
     this.region = null; this.cells = new Map(); this.job = 0; this.pending = null; this.dirty = false;
     this.templates = new Map(); this.meshes = new Map(); this.creatures = [];
     this.stats = { placed: {}, instances: 0 };
@@ -142,6 +145,9 @@ export class SurfaceScatter {
     const A = new THREE.Vector3(Math.cos(lat) * Math.sin(lon), Math.sin(lat), Math.cos(lat) * Math.cos(lon));
     const E = new THREE.Vector3(A.z, 0, -A.x).normalize(), N = new THREE.Vector3().crossVectors(A, E), S = N.clone().negate();
     this.region = { key, A, E, S, N };
+    // the dense ecologies' grounds near here (eco-patches.js), on the region's plane
+    this.region.ex = [];
+    for (const e of this.exclusions) { const c = e.dir.dot(A); if (c > Math.cos(10e3 / this.R)) this.region.ex.push({ x: e.dir.dot(E) / c * this.R, z: e.dir.dot(S) / c * this.R, r: e.r }); }
     this.root.matrix.makeBasis(E, A, S).scale(S3.setScalar(1 / this.R)).setPosition(A);
     this.root.matrixWorldNeedsUpdate = true;
     this.cells.clear(); this.dirty = true; this.pending = null;
@@ -151,6 +157,8 @@ export class SurfaceScatter {
     this.region.near = near;
     return true;
   }
+  // a kind's reach (m) under the preset and the visibility
+  reachOf(r) { return Math.min(r * this.reachK, Math.max(25, 1.5 * this.visibility)); }
   // a point of the region's plane (m) as a unit direction
   dirOf(x, z, out) { const { A, E, S } = this.region; return out.copy(A).addScaledVector(E, x / this.R).addScaledVector(S, z / this.R).normalize(); }
 
@@ -164,7 +172,8 @@ export class SurfaceScatter {
     this.setRegion(dir);
     const { A, E, S } = this.region, k = 1 / dir.dot(A), cx = dir.dot(E) * k * this.R, cz = dir.dot(S) * k * this.R;
     this.exag = exag;
-    if (!this.pending && (!this.asked || Math.hypot(cx - this.asked[0], cz - this.asked[1]) > 12 || this.asked[2] !== exag)) this.ask(cx, cz, exag);
+    const rk = this.reachOf(1);
+    if (!this.pending && (!this.asked || Math.hypot(cx - this.asked[0], cz - this.asked[1]) > 12 || this.asked[2] !== exag || this.asked[3] !== rk)) this.ask(cx, cz, exag);
     // the ground first: nothing new while its tiles are building (new copies mean new
     // shaders to compile, which hold up the frames the tiles are chosen in)
     // (but not for ever: while the camera moves near the ground the tiles are seldom all idle)
@@ -175,7 +184,7 @@ export class SurfaceScatter {
 
   // the cells in reach not yet known: their ground, from the worker
   ask(cx, cz, exag) {
-    this.asked = [cx, cz, exag]; this.dirty = true;
+    this.asked = [cx, cz, exag, this.reachOf(1)]; this.dirty = true;
     if (exag !== this.cellsExag) {
       // a new exaggeration moves the ground: what stands on the old one goes at once
       // (else it hangs in the air, hundreds of metres up, until the new is built)
@@ -187,10 +196,11 @@ export class SurfaceScatter {
     const want = [], dirs = [], d = new THREE.Vector3(), keep = new Set();
     KINDS.forEach((kd, s) => {
       if (kd.map && !(this.region.near[kd.id] > 0.004)) return;
-      const c = kd.cell, r = kd.reach, i0 = Math.floor((cx - r) / c), i1 = Math.ceil((cx + r) / c), j0 = Math.floor((cz - r) / c), j1 = Math.ceil((cz + r) / c);
+      const c = kd.cell, r = this.reachOf(kd.reach), ex = this.region.ex, i0 = Math.floor((cx - r) / c), i1 = Math.ceil((cx + r) / c), j0 = Math.floor((cz - r) / c), j1 = Math.ceil((cz + r) / c);
       for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
         const x = (i + 0.2 + 0.6 * hash(i, j, s, 1)) * c, z = (j + 0.2 + 0.6 * hash(i, j, s, 2)) * c;
         if (Math.hypot(x - cx, z - cz) > r) continue;
+        if (ex.length && ex.some((e) => Math.hypot(x - e.x, z - e.z) < e.r)) continue;
         const key = `${s}:${i}:${j}`; keep.add(key);
         if (this.cells.has(key)) continue;
         // the chance first: a cell that cannot win is not asked about
@@ -259,7 +269,7 @@ export class SurfaceScatter {
         const sc = 0.8 + 0.4 * hash(c.i, c.j, c.s, 70 + q), yaw = hash(c.i, c.j, c.s, 100 + q) * Math.PI * 2;
         // the light LOD past a few tens of metres (a tree's worth further for the trees)
         // (the stones a third, lighter still, past ~2.5 times that)
-        const dist = Math.hypot(c.x + ox - cx, c.z + oz - cz), nr = kd.near ?? 30, far = dist > nr ? (kd.extra && dist > 2.5 * nr ? 2 : 1) : 0, key = `${kd.id}:${v}:${far}`;
+        const dist = Math.hypot(c.x + ox - cx, c.z + oz - cz), nr = (kd.near ?? 30) * this.reachK, far = dist > nr ? (kd.extra && dist > 2.5 * nr ? 2 : 1) : 0, key = `${kd.id}:${v}:${far}`;
         if (!byVar.has(key)) byVar.set(key, { kd, v, lod: far, list: [] });
         byVar.get(key).list.push({ c, ox, oz, sc, yaw, dist, tint: (kd.light ?? 1) * (0.88 + 0.2 * hash(c.i, c.j, c.s, 130 + q)) });
       }

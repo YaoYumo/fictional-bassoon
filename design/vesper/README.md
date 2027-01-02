@@ -226,7 +226,7 @@ Not plants, so not generated: the uploads are baked once and shown as they are. 
 toggles) and `flora.show(id)` hands them to their own `build`.
 
 - **石块** (`ground/rocks/rocks.glb`): the 21 stones of the scan, each its own mesh
-  (`rockNN_LOD0` / `_LOD1`, about 87k / 27k triangles in all, 6 MB), foot on y = 0 and centred, one
+  (`rockNN_LOD0` / `_LOD1` / `_LOD2`, about 86k / 26k / 10k triangles in all), foot on y = 0 and centred, one
   shared 2K basecolor + normal. By default a seeded scatter of 28 (12 of the shapes, the bigger ones
   rarer, half sunk, nestled, none through another); 陈列全部 21 块 lays them all out in rows.
   **Each stone is a closed skin rebuilt from the scan** (`skin` in bake-ground-asset.py). Patching
@@ -243,7 +243,8 @@ toggles) and `flora.show(id)` hands them to their own `build`.
      takes its colour, and its normal map as three.js draws it (derivative tangents: T, B the
      surface gradients of u and v, green flipped), re-expressed in the skin's own frame. Where the
      skin bridges a hole (0–1.6% of a stone's texels) it keeps its own normal;
-  5. LOD1 is about 30% (meshoptimizer, seams kept).
+  5. LOD1 is about 30% and LOD2 about 12% (meshoptimizer, seams kept; 85,570 / 25,650 / 9,894
+     triangles for all 21).
 
   Every edge of LOD0 and LOD1 has a face on both sides (the test checks), so the material is
   single-sided again.
@@ -276,8 +277,10 @@ loading screen says why.
 
 - **星球:** the globe is drawn from maps that `tools/vesper/bake-viewer.js` bakes out of the game's
   `Planet`: `albedo.png`, a 16-bit `height.png`, two habitat maps and `maps.json`, all in
-  `design/vesper/viewer/`. It has air, sun glint on open water (see below), and sliders for terrain
-  exaggeration (default ×3), cloud cover, relief shading and the sun.
+  `design/vesper/viewer/`. It has air, sun glint on open water (see below), and sliders for cloud
+  cover, relief shading and the sun. Terrain exaggeration is gone from the panel: the ground is
+  drawn at its true heights (×1; `?exag=` still sets another, for a look, but the dense ecologies
+  are then hidden).
 - **云与雾:** the swirl pattern is `source/clouds.png`. As drawn its east and west edges do not meet,
   which gave a straight seam wherever the drifting map wrapped round. The last 1/24 of it is now
   cross-faded into the start at load, so the map closes on itself. Where clouds may gather is worked out at load
@@ -289,9 +292,21 @@ loading screen says why.
   with a two-phase flow, so they never smear. Fine noise erodes the cloud edges up close. The cloud
   tops are lit from the density's slope and shade each other toward the sun. They go warm at the
   terminator. The deck (tops ~5.5 km) rises with the terrain exaggeration and casts shadows down-sun.
+- **流畅度** (one preset for everything that costs frames; `?perf=ultra|high|standard|smooth|saver`):
+
+  | preset | pixel ratio ≤ | px a ground vertex | near-ground detail (× visibility) | volume clouds | asset triangles | asset reach | dense ecologies seen to |
+  |---|---|---|---|---|---|---|---|
+  | 极致 ultra | 2 | 3 | 1.5 | ¾ res | 4 M | ×1.25 | 6 km |
+  | 高 high (default) | 2 | 3 | 1.0 | ½ res | 2.5 M | ×1 | 4 km |
+  | 标准 standard | 1.5 | 4 | 0.75 | ½ res | 1.8 M | ×0.85 | 3 km |
+  | 流畅 smooth | 1.25 | 5 | 0.5 | ½ res | 1.2 M | ×0.7 | 2 km |
+  | 最省 saver | 1 | 8 | 0.35 | off (flat deck) | 0.6 M | ×0.55 | 1.2 km |
+
+  The near-ground detail is clamped to 10–160 km. The asset reach scales each kind's reach and
+  where its light LOD begins. The dense ecologies get half the asset budget. `?tilepx=` and
+  `?range=` still override their parts.
 - **体积云** (`src/vesper/viewer/volume-clouds.js`): when the camera comes within about 3 radii
-  of the centre, the flat deck fades into ray-marched clouds. This is the 「体积云」 setting:
-  自动, 总是 or 关.
+  of the centre, the flat deck fades into ray-marched clouds (not on 最省).
   - The clouds sit in a shell 1.5–9 km up, raised with the exaggeration.
   - Coverage is the same field as the flat deck, so the hand-over keeps the shapes.
   - Inside a column the shape comes from a tiling Perlin-Worley volume (`noise3d.js`, 64³, made
@@ -311,16 +326,16 @@ loading screen says why.
     `Planet.colorAt` (the test checks both).
   - The ground near the camera is a quadtree of 64×64 tiles on a cube sphere, levels 3–16
     (3.3 km down to 0.4 m between vertices). A tile splits once a vertex spacing covers more
-    than 3 screen pixels (the 地面网格 menu or `?tilepx=`: 4 draws ~1/3 fewer tiles, 5 about
+    than 3 screen pixels (set by the 流畅度 preset, or `?tilepx=`: 4 draws ~1/3 fewer tiles, 5 about
     half, 8 ~70% fewer). Coarse levels load first. A level is only
     replaced once all its visible children are ready. Skirts hide the cracks.
-  - 近地细节范围 (`?range=` in km, 0 for no limit, default 40): beyond it the tiles coarsen fast
+  - The near-ground range (a share of the visibility by the preset, or `?range=` in km, 0 for no limit): beyond it the tiles coarsen fast
     (the needed pixel size grows as distance^1.5). It saves little, since nearly all tiles lie
     near the camera: at 2 m up, 40 km draws ~1% fewer tiles than no limit and 10 km ~6% fewer.
     The mesh setting above is what saves the GPU.
   - The globe is drawn only where no tile is (a stencil bit), so the two never fight.
   - Only relief as coarse as the maps is exaggerated. Finer relief stays true, so a river bank
-    stays a bank, not a ×3 cliff. At 地形夸张 ×1 (`?exag=1`) every height is true.
+    stays a bank, not a ×3 cliff (with `?exag=3`). At the default ×1 every height is true.
   - The globe is a cube sphere now, and its relief shading samples along the sphere itself, so
     nothing pinches at the poles.
   - The camera comes down to 25 m above the ground. Zoom works on height, the view tips toward
@@ -499,9 +514,9 @@ loading screen says why.
   cloud thins out over the last ~1.3 km (×exag) above it and where a ray meets the fine ground,
   so it wraps a slope instead of ending in a hard line. Far clouds take the same haze as the far
   ground, toward the pale horizon sky. The stars are added (never darken) and are off in the air.
-- **Ground haze** (atmosphere.js `atmHaze`; the 地面能见度 menu: 100 / 80 / 60 / 40 / 20 / 10 /
-  6 / 3 / 1.5 km / 600 m, `?vis=` in km, 10 km by default; the 雾层高度 menu: 100 / 300 / 600 m,
-  1.2 / 2.5 km, `?fogh=` in m, 300 m by default): a grey haze lying on the ground and thinning
+- **Ground haze** (atmosphere.js `atmHaze`; the 地面能见度 menu: 自动 (default) or 100 / 80 / 60 / 40 / 20 / 10 /
+  6 / 3 / 1.5 km / 600 m, `?vis=` in km; the 雾层高度 menu: 自动 (default) or 100 / 300 / 600 m,
+  1.2 / 2.5 km, `?fogh=` in m): a grey haze lying on the ground and thinning
   upward from it with that scale height, measured from the lower of the ground under the eye and
   the ground looked at, so it fills plains and valleys and leaves the heights above it. Close by
   there is next to none: along a way it begins about an eighth of the visibility off (150 m to
@@ -511,8 +526,20 @@ loading screen says why.
   clear as the air makes them. Its colour is the sunlight through it (reddened at a low sun) and
   the sky's light. The sunlight on the ground loses part of what the haze over it takes and gets
   it back as softer light from the whole sky. From orbit nothing changes.
+- **自动能见度** (`src/vesper/viewer/weather.js`): the visibility and the haze's height follow the
+  region and the weather under the camera, easing over a few seconds (in log space). They come from
+  the same climate the cloud deck is drawn from (how wet the air is, where the sea fog lies) and
+  from the cloud over the place right now (the drifting swirl map times the 云量 slider, averaged
+  over ~25 km):
+  - dry air (the lee of the crater rims, the horse latitudes): up to 100 km, the haze ~1.4 km high;
+  - wet air (windward coasts, the ring sea): down to ~22 km, the haze ~450 m;
+  - overcast: up to half less;
+  - the sea fog corridors: a few km, down to ~1 km in the thick of it, the haze ~160 m;
+  - polar air: up to 30% clearer under a clear sky;
+  - 白脊盐原 (within ~300–700 km): dust, at most 38 km, the haze ~2 km.
+  The panel says what it found (e.g. 「此地 海雾 · 多云：能见度约 3.2 km…」).
 - **Tiles and the haze** (terrain-tiles.js, with the morph in `TILE_VS` mirroring it): the
-  near-ground range (近地细节范围) defaults to 自动, full detail out to the visibility (10–160 km).
+  near-ground range follows the visibility (times the preset's share, 10–160 km).
   Past that the tiles coarsen as before, and everywhere the pixels a vertex may cover grow as
   1/sqrt of the contrast the haze leaves along the way to them (e^(τ/2), nothing past τ ≈ 8), while within the first
   ~1 km they are 20% finer. At 10 km visibility that is 9% fewer tiles from the ground, 20%
@@ -581,7 +608,7 @@ loading screen says why.
     ground's own shading, and the scanned map is a dark grey), so they read as the ground's rock.
   - **Ground:** the ground height and slope come from the terrain field in a worker of its own
     (the `ground` message of terrain-worker.js, terrain-field.js `groundAt`), on the drawn
-    (exaggerated) surface, with the estuaries drowned as the tiles draw them. Near a great river
+    surface, with the estuaries drowned as the tiles draw them. Near a great river
     it also gives the distance to the water's edge and the river's half width.
   - **Colonies:** plants come in colonies, and 盐窗囊 grows in lines along the cracks.
   - **Drawing:** copies are instanced: one InstancedMesh for each part of each specimen. Past
@@ -589,15 +616,46 @@ loading screen says why.
     budget of 2.5 million triangles the copies that look smallest for what they cost go first
     (distance over size, times the square root of their triangles: a 27 cm plant 30 m off before
     a boulder, a 风梳木 of ~35k triangles before a heap of stones at the same distance). A forested coast with a reef
-    could otherwise draw 5–11 million. The small plants reach 30–40 m out. Nothing new is built while terrain tiles
-    are still loading, for up to 1.5 s. Changing 地形夸张 takes everything off the old ground at once
-    and rebuilds it on the new (before, it hung in the air, hundreds of metres up). 叠甲兽 are skinned copies, each breathing in place.
+    could otherwise draw 5–11 million. The small plants reach 30–40 m out (both reach and the light LOD's distance scale with the
+    流畅度 preset). Nothing new is built while terrain tiles
+    are still loading, for up to 1.5 s. Changing the exaggeration (`?exag=`) takes everything off the old ground at once
+    and rebuilds it on the new. 叠甲兽 are skinned copies, each breathing in place.
   - **Light:** the sun's colour through the air, plus the sky's light and the red ground's bounce
     (strong enough that a stone or a trunk against the sun keeps its form instead of going black).
   - **Options:** `?assets=0` turns them off. `?at=lat,lon,alt,look` starts at a spot (degrees;
-    alt in metres over the sea, the ground as drawn with the exaggeration; look the heading in
-    radians east of north), with the sun up there, e.g. `?at=-7.7776,-13.5419,660,0.3`. The camera may now come down to 4 m above the drawn
+    alt in metres over the sea; look the heading in
+    radians east of north), with the sun up there, e.g. `?at=-7.7776,-13.5419,230,0.3` (红滩河's east bank). The camera may now come down to 4 m above the drawn
     ground.
+- **密集生态** (`src/vesper/viewer/eco-patches.js`, baked by `tools/vesper/bake-eco-patches.js`
+  from `design/vesper/viewer/eco-patches.def.json` into `eco-patches.json`, ~0.8 MB): five small
+  patches where a species grows thick. Unlike the scatter about the camera, every copy is placed
+  once and for all on the ×1 drawn ground (each kind's own ground rules still apply), so the
+  patch stands where it is and is seen from kilometres off, however the camera comes:
+
+  | patch | where | radius | what |
+  |---|---|---|---|
+  | 风梳木雾林 fogGrove | 48.30°N 127.46°W | 160 m | 312 风梳木, 2,276 铜卷叶, 16 stone heaps |
+  | 潮扇礁坪 tideFlat | 23.74°N 13.89°W | 140 m | 3,469 潮扇, 368 reef heaps, 73 叠甲兽, 118 铜卷叶 |
+  | 叠甲兽石滩 shellBeach | 27.28°N 12.12°W | 120 m | 86 叠甲兽, 89 reef heaps, 476 潮扇 |
+  | 霜绒毯雪线 frostMeadow | 59.57°N 6.09°E | 110 m | 6,753 霜绒毯, 40 stone heaps |
+  | 盐窗囊裂纹 saltCracks | 10.01°N 66.58°E | 100 m | 4,670 盐窗囊 along the crust's cracks |
+
+  - Each has a green label (from ~130 km down); a click flies down to where it is best seen.
+  - Each copy is drawn by its distance: the full model close by, the light LOD past the kind's
+    `near`, then an **impostor** (the light LOD rendered once from the side into a 256-pixel
+    texture at load, on four crossed quads, 8 triangles; it takes the ground haze), and not at all
+    once smaller than about a pixel (size × 1,100 m). The stones go to their third LOD instead.
+    Past half the asset budget the copies that look smallest for what they cost become impostors.
+  - The 12 叠甲兽 nearest the camera breathe (skinned); the rest are impostors.
+  - Drawn out to the preset's distance (1.2–6 km), and no further than 1.6 × the visibility.
+  - The scatter leaves the patches' ground to them.
+
+- **LOD of the surface assets:**
+  - 风梳木, 铜卷叶, 潮扇, 霜绒毯, 盐窗囊: LOD0 and LOD1 (the hand-made parts' `_LOD1` meshes; the
+    generated stems with fewer segments). In the dense ecologies, also the impostor.
+  - 石块 (and the reef and bank heaps): LOD0, LOD1 (~30%) and LOD2 (~12%).
+  - 叠甲兽: one skinned mesh (no LOD); far off in the dense ecologies, the impostor.
+
 - **植物:** the five generators run live in a worker. Every parameter has a slider, there are
   seed presets plus a random seed, and switches for roots, dew and the light LOD. The GLB button
   downloads the current plant.

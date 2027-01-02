@@ -684,4 +684,49 @@ if (fs.existsSync(tvFan)) {
   });
 }
 
+console.log('Dense ecologies and the weather');
+{
+  const { KINDS } = await import('../../src/vesper/viewer/surface-scatter.js');
+  const { loadGround, frameAt, dirOf } = await import('./eco-ground.js');
+  const eco = JSON.parse(fs.readFileSync('design/vesper/viewer/eco-patches.json', 'utf8'));
+  const def = JSON.parse(fs.readFileSync('design/vesper/viewer/eco-patches.def.json', 'utf8'));
+  ok('every dense ecology baked, its copies on its own ground where their kind may stand', () => {
+    assert.deepEqual(eco.patches.map((p) => p.id), def.patches.map((p) => p.id));
+    const G = loadGround();
+    for (const P of eco.patches) {
+      const F = frameAt(P.lat, P.lon); G.about(F.A);
+      for (const [id, flat] of Object.entries(P.inst)) {
+        const kd = KINDS.find((k) => k.id === id); assert.ok(kd, id);
+        assert.equal(flat.length % 8, 0); assert.equal(flat.length / 8, P.count[id]);
+        const m = { copperCoil: 0, tidalVane: 0, frostWeave: 0, saltWindow: 0, shellback: 0, windHarp: id === 'copperCoil' ? 1 : 0, [id]: 1 };
+        for (let q = 0; q < flat.length; q += 8 * Math.max(1, Math.floor(flat.length / 8 / 40))) {
+          const [v, x, z, y] = flat.slice(q, q + 4);
+          assert.ok(Math.hypot(x, z) < P.radius + 3, `${P.id}/${id}: inside`);
+          assert.ok(v >= 0 && v < (kd.seeds?.length ?? 1), 'a variant it has');
+          const g = G.at(dirOf(F, x, z, G.R));
+          assert.ok(y <= g.drawn + 0.02 && y > g.drawn - 4.5, `${P.id}/${id}: on the drawn ground (${y} vs ${g.drawn.toFixed(2)})`);
+          assert.ok(kd.gate(g.h, Math.hypot(g.gE, g.gN), m, g) > 0.05 || id === 'copperCoil', `${P.id}/${id} at ${x},${z}: ground it may stand on`);
+        }
+      }
+      assert.ok(Object.values(P.count).reduce((a, b) => a + b, 0) > 500, `${P.id}: dense`);
+      assert.ok(Number.isFinite(P.view.lat) && Number.isFinite(P.view.look) && P.view.alt > 0);
+    }
+  });
+  const { AutoAir } = await import('../../src/vesper/viewer/weather.js');
+  ok('自动能见度: clear dry air far, wet air nearer, sea fog a few km, the salt flat dusty', () => {
+    const map = (wet, fog) => ({ w: 4, h: 2, data: Uint8Array.from({ length: 16 }, (_, i) => Math.round((i % 2 ? fog : wet) * 255)) });
+    const cloud = (c) => ({ w: 4, h: 2, data: Uint8Array.from({ length: 32 }, (_, i) => (i % 4 ? 0 : Math.round(c * 255))) });
+    const planet = (wet, fog, c = 0, salt = null) => ({ climate: map(wet, fog), cloudPx: cloud(c), meta: { radius: 1.062e6, saltBasin: salt }, uniforms: { cover: { value: 1 }, cloudShift: { value: 0 } } });
+    const at = (p, lat = 20, lon = 0) => new AutoAir(p).at(new Vector3(Math.cos(lat * Math.PI / 180) * Math.sin(lon * Math.PI / 180), Math.sin(lat * Math.PI / 180), Math.cos(lat * Math.PI / 180) * Math.cos(lon * Math.PI / 180)));
+    const dry = at(planet(0.1, 0)), wet = at(planet(0.9, 0)), over = at(planet(0.9, 0, 0.8)), fog = at(planet(0.9, 0.8, 0.5)), salt = at(planet(0.1, 0, 0, { latDeg: 20, lonDeg: 0 }));
+    assert.ok(dry.V > 90e3 && wet.V < 25e3 && over.V < wet.V && fog.V < 3e3 && fog.V >= 600, JSON.stringify({ dry, wet, over, fog }));
+    assert.ok(fog.H < 250 && dry.H > 1000 && salt.V <= 38e3 && salt.H > 1800, JSON.stringify({ fog, salt }));
+    assert.ok(/海雾/.test(fog.info) && /盐原/.test(salt.info) && /干燥/.test(dry.info) && /阴/.test(over.info));
+    // it follows smoothly
+    const a = new AutoAir(planet(0.1, 0)), d = new Vector3(0, 0.34, 0.94); a.update(0.016, d);
+    a.planet = planet(0.9, 0.8, 0.5); a.t = 1; const one = a.update(0.5, d).V;
+    assert.ok(one < dry.V && one > 20e3, `eases: ${one}`);
+  });
+}
+
 console.log(`vespertest: ${passed} passed`);
