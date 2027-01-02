@@ -241,6 +241,10 @@ const PLANET_FS = /* glsl */`
   // an estuary's, thick with the mud the tide stirs up: ochre, as bright again
   // (upstream's SILTY_MOUTH, src/landform/channel.js, reddened to this world's iron)
   const vec3 SILT_MOUTH = vec3(0.15, 0.112, 0.066);
+  // the estuary's one water (estK in main): its small chop drifting on the
+  // outflow, its roughness, and the murk that hides the bed (m)
+  #define estuarySlope(d, wp, cur, fpM) (ripples(d, wp, (cur) + vec3(1e-4), 5.0, 8.0, fpM) * 0.8)
+  const float EST_S2 = 0.0035, EST_DEPTH = 3.0, EST_CLEAR = 0.3;
   float heightOf(vec3 d) {
     vec2 uv = vec2(atan(d.x, d.z) / (2.0 * PI) + 0.5, asin(clamp(d.y, -1.0, 1.0)) / PI + 0.5);
     return max(textureLod(heightMap, uv, 0.0).r, 0.0);
@@ -416,6 +420,12 @@ const PLANET_FS = /* glsl */`
       // the water's depth (m), how far one sees into it (m), what it takes
       // of the bed's light per metre, the bed lit
       float depthW = 0.0, clear = 1.0; vec3 absorb = vec3(0.3), bedCol = col;
+      // the estuary's water, river's and sea's alike (where the tiles have one
+      // as the sea, the other as a river's surface, as the drowned mouth and
+      // the river coming down into it): one surface, one colour, one murk,
+      // the same small chop drifting on the outflow, so that no seam shows
+      // where one branch meets the other
+      float estK = smoothstep(0.5, 0.85, vFresh);
   #else
       vec3 wp = (d - waveAnchor) * radiusM;
   #endif
@@ -466,6 +476,7 @@ const PLANET_FS = /* glsl */`
         wn = normalize(d - g);
   #ifdef TILE
         flowF = vec2(dot(cur, detE), dot(cur, detN)); flowRef = 0.6;
+        if (estK > 0.0) { wn = normalize(d - mix(g, estuarySlope(d, wp, cur, fpM), estK)); sig2 = mix(sig2, EST_S2, estK); }
   #endif
         // the seabed seen through the water: dimmer and less green than ground
         // in the open air would be, the shelves muted as on the atlas
@@ -475,9 +486,11 @@ const PLANET_FS = /* glsl */`
         // (at its thin edge greener and clearer, the silt settling)
         vec3 siltHere = mix(SILT * vec3(0.8, 1.05, 1.2), mix(SILT, SILT_MOUTH, smoothstep(0.55, 0.95, vFresh)), smoothstep(0.4, 0.85, fr));
         base = mix(base, siltHere * lit, plume);
+        base = mix(base, mix(SILT, SILT_MOUTH, smoothstep(0.55, 0.95, vFresh)) * lit, estK);
         // the shallows: a sandy bed through clear water, lost some 4 m down
         // (less where the river's silt comes out)
         depthW = depth; clear = mix(4.0, mix(0.9, 0.35, smoothstep(0.55, 0.95, vFresh)), plume); absorb = mix(vec3(0.38, 0.09, 0.06), vec3(0.12, 0.18, 0.32), plume);
+        depthW = mix(depthW, max(depthW, EST_DEPTH), estK); clear = mix(clear, EST_CLEAR, estK);
         // the bed: the beach's own sand carried on under the water, wet
         // (terrain-field.js: the ground's colour there just above the sea), as
         // dark as the wet sand at the water's edge, so that the two meet in one
@@ -532,6 +545,7 @@ const PLANET_FS = /* glsl */`
         float wash = (1.0 - smoothstep(0.3 * reach, reach, fromEdge)) * (1.0 - smoothstep(0.3, 0.8, depth));
         float washLace = smoothstep(-0.15, 0.25, carried(wp / 1.5 + 9.0, cur * 4.0, 6.0, fpM / 1.5));
         foam = max(foam, wash * 0.65 * washLace * washLace * surfSeen * smoothstep(0.0, 0.6, amp) * (1.0 - 0.9 * smoothstep(0.2, 0.7, fr)));
+        foam *= 1.0 - estK;
   #endif
       } else {
         // a river: muddy water, its surface carried down it at its own pace
@@ -566,6 +580,10 @@ const PLANET_FS = /* glsl */`
         foam = rapid * smoothstep(0.55, 0.8, streak) * fs + smoothstep(0.88, 1.0, across) * smoothstep(0.5, 0.75, streak) * 0.3 * fq * moving;
         foam = mix(rapid * 0.15, foam, fs);
         bedCol = col;
+        if (estK > 0.0) {
+          wn = normalize(d - mix(d - wn, estuarySlope(d, wp, rflow, fpM), estK)); sig2 = mix(sig2, EST_S2, estK);
+          foam *= 1.0 - estK; depthW = mix(depthW, max(depthW, EST_DEPTH), estK); clear = mix(clear, EST_CLEAR, estK);
+        }
   #else
         sig2 = 0.0015 + 0.004 * sp;
         wn = normalize(d - ripples(d, wp, rflow, 3.0, 6.0, fpM) * (0.5 + 0.3 * sp));

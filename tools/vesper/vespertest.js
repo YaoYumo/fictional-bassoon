@@ -127,10 +127,20 @@ ok('habitats: each species somewhere, never at sea, the right country', () => {
     assert.ok(fog > 0 && fog < 0.5 * n, `sea fog on ${fog} coast cells`);
   });
   const { KINDS } = await import('../../src/vesper/viewer/surface-scatter.js');
-  ok('the scatter: a kind for every plant, the stones and the shellback, none at sea', () => {
+  ok('the scatter: a kind for every plant, the boulders, reefs and river-bank stones, the shellback; none out at sea', () => {
     const ids = KINDS.map((k) => k.id).sort();
-    assert.deepEqual(ids, [...SPECIES.map((s) => s.id), 'rocks', 'shellback'].sort());
-    for (const k of KINDS) { assert.equal(k.gate(-3, 0.1, { windHarp: 1 }), 0, `${k.id} not under the sea`); assert.ok(k.cell > 0 && k.reach > k.cell); }
+    assert.deepEqual(ids, [...SPECIES.map((s) => s.id), 'rocks', 'reef', 'bankRocks', 'shellback'].sort());
+    const dry = { edge: 5000, half: 0, fresh: 0 }, m = { windHarp: 1 };
+    for (const k of KINDS) { assert.equal(k.gate(-3, 0.1, m, dry), 0, `${k.id} not 3 m under the sea`); assert.ok(k.cell > 0 && k.reach > k.cell); }
+    // the reef: from a metre under the sea to a few metres up the shore, not in an estuary
+    const reef = KINDS.find((k) => k.id === 'reef');
+    assert.ok(reef.gate(-0.5, 0.1, m, dry) > 0.9 && reef.gate(1.5, 0.1, m, dry) > 0.9 && reef.gate(8, 0.1, m, dry) === 0);
+    assert.equal(reef.gate(0.5, 0.1, m, { ...dry, fresh: 0.8 }), 0);
+    // the banks: both sides of a river 100 m across (its half 50 m), at the water's edge and a little into it, not mid-stream
+    const bank = KINDS.find((k) => k.id === 'bankRocks'), river = (edge) => bank.gate(3, 0.1, m, { edge, half: 50, fresh: 0 });
+    assert.ok(river(-3) > 0.9 && river(10) > 0.9 && river(-40) === 0 && river(60) === 0 && bank.gate(3, 0.1, m, dry) === 0);
+    // nothing else in a river's water
+    for (const k of KINDS) if (k.id !== 'bankRocks') assert.equal(k.gate(14, 0.1, m, { edge: -5, half: 50, fresh: 0 }), 0, `${k.id} not in the river`);
   });
 }
 

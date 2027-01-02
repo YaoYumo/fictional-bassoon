@@ -40,25 +40,44 @@ function patch(i, j, s, w) {
 }
 
 // Each kind: its map channel (habitat-a / habitat-b: R, G, B), its cell (m) and
-// reach (m), how many specimens to build, the colony about a cell (count,
-// radius m), its chance a cell at full habitat, and what ground it takes
-// (h: metres over mean sea level, slope: m/m).
+// reach (m), the distance past which it is drawn at its light LOD (m, `near`),
+// its size as seen (m, `size`, for the triangle budget; 2 if not given), how
+// much lighter its copies are drawn (`light`: the stones' dark basalt map under
+// the assets' sun, which is ~2.2 times dimmer than the ground's shading),
+// how many specimens to build, the colony about a cell (count, radius m), its
+// chance a cell at full habitat, and what ground it takes: gate(h, slope, m, w)
+// with h the height (m over the sea, the estuaries drowned), slope (m/m), m the
+// habitat there, w { edge, half, fresh }: by a great river the signed distance
+// to its water's edge (m, < 0 in it; else 5000) and its half width, and how
+// fresh the water about a river's mouth (no reef in an estuary). Only the bank stones go into a river's water.
+//
+// The stones: the 石块 asset's 21 hand-made stones (3–35 cm as modelled) drawn
+// as boulders, ×6–14 (the largest some 2–5 m): alone or a few together on the
+// land, heaped along the shore into a rocky beach running out under the first
+// metre or two of the sea (the reefs), and along both banks of the great rivers.
+const land = (w) => (w.edge > 2 ? 1 : 0);
 export const KINDS = [
-  { id: 'windHarp', map: ['a', 1], cell: 12, reach: 240, near: 60, seeds: [4410, 77, 901], colony: [1, 1, 0], p: 0.7, upright: 1,
-    gate: (h, s) => smooth(12, 25, h) * (1 - smooth(0.45, 0.65, s)) },
-  { id: 'copperCoil', map: ['a', 0], cell: 5, reach: 60, seeds: [2718, 31, 577], colony: [3, 8, 1.1], p: 0.6, upright: 0.4,
-    gate: (h, s, m) => Math.max(band(1.2, 2.2, 14, 20, h) * smooth(0.02, 0.12, s), 0.5 * m.windHarp * smooth(15, 25, h)) },
-  { id: 'tidalVane', map: ['a', 2], cell: 4, reach: 45, seeds: [6120, 48, 333], colony: [5, 14, 1.0], p: 0.75, upright: 0.6,
-    gate: (h, s) => band(0.05, 0.3, 1.5, 2.2, h) * smooth(0.01, 0.06, s) },
-  { id: 'frostWeave', map: ['b', 0], cell: 4, reach: 30, seeds: [808, 12], colony: [4, 12, 0.8], p: 0.7, upright: 0.9,
-    gate: (h, s) => (h > 0 ? 1 : 0) * (1 - smooth(0.5, 0.8, s)) },
-  { id: 'saltWindow', map: ['b', 1], cell: 4, reach: 32, seeds: [1312, 90], colony: [3, 10, 1.4], p: 0.7, upright: 1, line: true,
-    gate: (h, s) => (h > 0 ? 1 : 0) * (1 - smooth(0.08, 0.2, s)) },
-  { id: 'rocks', cell: 8, reach: 170, seeds: [21, 7, 390, 1204], colony: [1, 1, 0], p: 0.5, upright: 0.85, extra: true,
-    opts: [{ count: 9, spread: 0.9, size: 2.2 }, { count: 26, spread: 2.2, size: 2.6 }, { count: 4, spread: 0.5, size: 4.5 }, { count: 16, spread: 1.4, size: 1.6 }],
-    gate: (h, s) => smooth(0.3, 1.5, h) * (0.25 + 0.75 * smooth(0.1, 0.45, s)) },
-  { id: 'shellback', map: ['b', 2], cell: 20, reach: 140, p: 0.5, skinned: true, upright: 0.7,
-    gate: (h, s) => band(0.05, 0.4, 4, 7, h) * (1 - smooth(0.25, 0.5, s)) },
+  { id: 'windHarp', map: ['a', 1], cell: 12, reach: 220, near: 45, size: 4, seeds: [4410, 77, 901], colony: [1, 1, 0], p: 0.7, upright: 1,
+    gate: (h, s, m, w) => smooth(12, 25, h) * (1 - smooth(0.45, 0.65, s)) * land(w) },
+  { id: 'copperCoil', map: ['a', 0], cell: 5, reach: 40, near: 12, size: 0.3, seeds: [2718, 31, 577], colony: [2, 5, 1.1], p: 0.6, upright: 0.4,
+    gate: (h, s, m, w) => Math.max(band(1.2, 2.2, 14, 20, h) * smooth(0.02, 0.12, s), 0.5 * m.windHarp * smooth(15, 25, h)) * land(w) },
+  { id: 'tidalVane', map: ['a', 2], cell: 4, reach: 35, near: 12, size: 0.3, seeds: [6120, 48, 333], colony: [3, 9, 1.0], p: 0.75, upright: 0.6,
+    gate: (h, s, m, w) => band(0.05, 0.3, 1.5, 2.2, h) * smooth(0.01, 0.06, s) * land(w) },
+  { id: 'frostWeave', map: ['b', 0], cell: 4, reach: 30, size: 0.3, seeds: [808, 12], colony: [4, 12, 0.8], p: 0.7, upright: 0.9,
+    gate: (h, s, m, w) => (h > 0 ? 1 : 0) * (1 - smooth(0.5, 0.8, s)) * land(w) },
+  { id: 'saltWindow', map: ['b', 1], cell: 4, reach: 32, size: 0.3, seeds: [1312, 90], colony: [3, 10, 1.4], p: 0.7, upright: 1, line: true,
+    gate: (h, s, m, w) => (h > 0 ? 1 : 0) * (1 - smooth(0.08, 0.2, s)) * land(w) },
+  { id: 'rocks', cell: 22, reach: 260, near: 20, size: 3, light: 2.2, seeds: [21, 7, 390, 1204], colony: [1, 1, 0], p: 0.32, upright: 0.8, extra: true, patchW: 4,
+    opts: [{ count: 5, spread: 4, size: 10, sink: 0.25 }, { count: 9, spread: 6, size: 8, sink: 0.25 }, { count: 3, spread: 2.5, size: 14, sink: 0.3 }, { count: 7, spread: 5, size: 11, sink: 0.25 }],
+    gate: (h, s, m, w) => smooth(0.5, 2, h) * (0.15 + 0.85 * smooth(0.08, 0.4, s)) * land(w) },
+  { id: 'reef', cell: 9, reach: 220, near: 20, size: 3, light: 1.9, seeds: [66, 5150, 21, 390], colony: [1, 1, 0], p: 0.9, upright: 0.55, extra: 'rocks', patchW: 8, patchLo: 0.15,
+    opts: [{ count: 10, spread: 4.5, size: 9, clump: 0.8, sink: 0.3 }, { count: 16, spread: 6, size: 7, sink: 0.3 }, { count: 6, spread: 3, size: 13, sink: 0.3 }, { count: 12, spread: 5, size: 10, clump: 0.8, sink: 0.3 }],
+    gate: (h, s, m, w) => band(-1.8, -1.0, 2.5, 4.5, h) * (w.edge > 0 ? 1 : 0) * (1 - smooth(0.2, 0.5, w.fresh)) },
+  { id: 'bankRocks', cell: 7, reach: 200, near: 20, size: 3, light: 2.1, seeds: [1204, 7, 66], colony: [1, 1, 0], p: 0.85, upright: 0.6, extra: 'rocks', patchW: 6, patchLo: 0.15, river: true,
+    opts: [{ count: 8, spread: 3.5, size: 7, sink: 0.3 }, { count: 12, spread: 4.5, size: 6, sink: 0.3 }, { count: 5, spread: 2.5, size: 10, sink: 0.3 }],
+    gate: (h, s, m, w) => (w.half > 0 && h > -0.5 ? 1 : 0) * band(-0.12 * w.half - 3, -0.04 * w.half, 0.06 * w.half + 6, 0.12 * w.half + 14, w.edge) },
+  { id: 'shellback', map: ['b', 2], cell: 16, reach: 140, p: 0.6, skinned: true, upright: 0.7,
+    gate: (h, s, m, w) => band(0.05, 0.4, 4, 7, h) * (1 - smooth(0.25, 0.5, s)) * land(w) },
 ];
 
 const M4 = new THREE.Matrix4(), M4b = new THREE.Matrix4(), Q = new THREE.Quaternion(), Q2 = new THREE.Quaternion(), V = new THREE.Vector3(), S3 = new THREE.Vector3(), UP = new THREE.Vector3(0, 1, 0), C = new THREE.Color();
@@ -71,7 +90,7 @@ export class SurfaceScatter {
     // the sun and the sky, for these only (the planet's own shaders light themselves)
     this.sun = new THREE.DirectionalLight(0xffffff, 0); this.sky = new THREE.HemisphereLight(0x8fb0ff, 0x4a2a1a, 0);
     view.scene.add(this.sun, this.sun.target, this.sky);
-    this.enabled = true; this.maxAlt = 1500;
+    this.enabled = true; this.maxAlt = 1500; this.budget = 2.5e6;
     this.region = null; this.cells = new Map(); this.job = 0; this.pending = null; this.dirty = false;
     this.templates = new Map(); this.meshes = new Map(); this.creatures = [];
     this.stats = { placed: {}, instances: 0 };
@@ -83,19 +102,35 @@ export class SurfaceScatter {
     await new Promise((resolve, reject) => {
       this.worker.onerror = (e) => reject(e.error || new Error(e.message || 'scatter worker failed'));
       this.worker.onmessage = ({ data }) => { if (data.type === 'ready') resolve(); };
-      this.worker.postMessage({ type: 'init', json: src.json, bin: src.bin.slice(0), rivers: null });
+      this.worker.postMessage({ type: 'init', json: src.json, bin: src.bin.slice(0), rivers: src.rivers || null });
     });
     this.worker.onmessage = ({ data }) => { if (data.type === 'ground' && this.pending && data.job === this.pending.job) this.take(data.out); };
   }
 
-  // the habitat maps at a unit direction (planet-view.js keeps their pixels)
+  // The habitat maps at a unit direction (planet-view.js keeps their pixels),
+  // as where a species lives about here: each map's largest value within
+  // two of its cells (~13 km). The maps are the habitat rules sampled a few
+  // kilometres a cell, so a tide band or a fog corridor metres to hundreds of
+  // metres wide is a speckle in them, in one cell and not the next; the ground
+  // close by (the gates) says where in the country it grows.
+  pooled() {
+    const hab = this.view.hab; if (!hab) return null;
+    if (this.pool?.src === hab) return this.pool;
+    const W = hab.w, H = hab.h, r = 2, tmp = new Float32Array(W * H), pool = { src: hab, w: W, h: H, a: new Uint8Array(W * H * 4), b: new Uint8Array(W * H * 4) };
+    for (const key of ['a', 'b']) for (let c = 0; c < 3; c++) {
+      const src = hab[key].data, dst = pool[key];
+      for (let j = 0; j < H; j++) for (let i = 0; i < W; i++) { let m = 0; for (let q = -r; q <= r; q++) m = Math.max(m, src[4 * (j * W + ((i + q) % W + W) % W) + c]); tmp[j * W + i] = m; }
+      for (let j = 0; j < H; j++) for (let i = 0; i < W; i++) { let m = 0; for (let q = Math.max(0, j - r); q <= Math.min(H - 1, j + r); q++) m = Math.max(m, tmp[q * W + i]); dst[4 * (j * W + i) + c] = m; }
+    }
+    return (this.pool = pool);
+  }
   habitat(d, out = {}) {
-    const hab = this.view.hab; if (!hab) return out;
+    const hab = this.pooled(); if (!hab) return out;
     const lon = Math.atan2(d.x, d.z), lat = Math.asin(clamp(d.y, -1, 1)), W = hab.w, H = hab.h;
     const x = (lon / (2 * Math.PI) + 0.5) * W - 0.5, y = clamp((0.5 - lat / Math.PI) * H - 0.5, 0, H - 1);
     const i0 = Math.floor(x), j0 = Math.floor(y), fx = x - i0, fy = y - j0, j1 = Math.min(H - 1, j0 + 1), ia = ((i0 % W) + W) % W, ib = (ia + 1) % W;
     const get = (px, c) => (((px[4 * (j0 * W + ia) + c] * (1 - fx) + px[4 * (j0 * W + ib) + c] * fx) * (1 - fy)) + ((px[4 * (j1 * W + ia) + c] * (1 - fx) + px[4 * (j1 * W + ib) + c] * fx) * fy)) / 255;
-    for (const k of KINDS) if (k.map) out[k.id] = get(k.map[0] === 'a' ? hab.a.data : hab.b.data, k.map[1]);
+    for (const k of KINDS) if (k.map) out[k.id] = clamp(1.4 * Math.sqrt(get(k.map[0] === 'a' ? hab.a : hab.b, k.map[1])));
     return out;
   }
 
@@ -165,16 +200,19 @@ export class SurfaceScatter {
     const { want } = this.pending; this.pending = null;
     const m = {}, d = new THREE.Vector3();
     want.forEach((w, n) => {
-      const kd = KINDS[w.s], h = out[4 * n], drawn = out[4 * n + 1], gE = out[4 * n + 2], gN = out[4 * n + 3];
+      const o = 7 * n, kd = KINDS[w.s], h = out[o], drawn = out[o + 1], gE = out[o + 2], gN = out[o + 3], wr = { edge: out[o + 4], half: out[o + 5], fresh: out[o + 6] };
       // the true slope (the drawn one is steeper by the exaggerated coarse relief; near enough)
       const slope = Math.hypot(gE, gN) / Math.max(1, 0.5 + 0.5 * (this.exag || 1));
       if (kd.map) this.habitat(this.dirOf(w.x, w.z, d), m);
       const here = kd.map ? m[kd.id] : 1;
-      let p = kd.p * here * kd.gate(h, slope, m);
+      let p = kd.p * here * kd.gate(h, slope, m, wr);
       // patchy, as anything growing is: a few cells' worth of thick and thin
-      p *= smooth(0.25, 0.65, patch(w.i, w.j, w.s, kd.id === 'rocks' ? 5 : 3));
-      if (h < 0 || w.roll >= p) { this.cells.set(w.key, null); return; }
-      this.cells.set(w.key, { ...w, drawn, gE, gN, slope, p });
+      p *= smooth(kd.patchLo ?? 0.25, 0.65, patch(w.i, w.j, w.s, kd.patchW ?? 3));
+      if (w.roll >= p) { this.cells.set(w.key, null); return; }
+      // sunk as deep as the water over the ground: the sea's (the drawn ground
+      // stops at its surface) and a river's, its bank shelving ~1 in 20
+      const under = Math.max(0, -h) + (wr.edge < 0 ? Math.min(4, -0.05 * wr.edge) : 0);
+      this.cells.set(w.key, { ...w, drawn: drawn - under, gE, gN, slope, p });
       this.dirty = true;
     });
   }
@@ -184,7 +222,7 @@ export class SurfaceScatter {
     const key = `${kd.id}:${v}:${lod}`;
     if (!this.templates.has(key)) this.templates.set(key, (async () => {
       let group;
-      if (kd.extra) group = (await EXTRAS[kd.id].build({ ...EXTRAS[kd.id].defaults, seed: kd.seeds[v], ...kd.opts[v % kd.opts.length], lod })).group;
+      if (kd.extra) { const ex = EXTRAS[kd.extra === true ? kd.id : kd.extra]; group = (await ex.build({ ...ex.defaults, seed: kd.seeds[v], ...kd.opts[v % kd.opts.length], lod })).group; }
       else group = (await this.flora.assemble(kd.id, { seed: kd.seeds[v], dew: false, lod })).group;
       return flatten(group);
     })().catch((e) => { console.warn(`scatter: ${key}`, e.message); return null; }));
@@ -210,16 +248,36 @@ export class SurfaceScatter {
         }
         const sc = 0.8 + 0.4 * hash(c.i, c.j, c.s, 70 + q), yaw = hash(c.i, c.j, c.s, 100 + q) * Math.PI * 2;
         // the light LOD past a few tens of metres (a tree's worth further for the trees)
-        const far = Math.hypot(c.x + ox - cx, c.z + oz - cz) > (kd.near ?? 30) ? 1 : 0, key = `${kd.id}:${v}:${far}`;
+        // (the stones a third, lighter still, past ~2.5 times that)
+        const dist = Math.hypot(c.x + ox - cx, c.z + oz - cz), nr = kd.near ?? 30, far = dist > nr ? (kd.extra && dist > 2.5 * nr ? 2 : 1) : 0, key = `${kd.id}:${v}:${far}`;
         if (!byVar.has(key)) byVar.set(key, { kd, v, lod: far, list: [] });
-        byVar.get(key).list.push({ c, ox, oz, sc, yaw, tint: 0.88 + 0.2 * hash(c.i, c.j, c.s, 130 + q) });
+        byVar.get(key).list.push({ c, ox, oz, sc, yaw, dist, tint: (kd.light ?? 1) * (0.88 + 0.2 * hash(c.i, c.j, c.s, 130 + q)) });
       }
     }
     // the instanced copies: one InstancedMesh a part of a specimen, its
     // copies the specimen's own (a plant's leaves, a heap's stones) times the places
-    const seen = new Set(); let total = 0; const placed = {};
-    for (const [key, { kd, v, lod, list }] of byVar) {
-      const tpl = await this.template(kd, v, lod); if (!tpl) continue;
+    const seen = new Set(); let total = 0, tris = 0; const geoOf = (m) => m.geometry; const placed = {}, trisBy = {};
+    // a triangle budget: the wind harps (tens of thousands of triangles a tree
+    // even at their light LOD) and the reef's heaps add up fast along a forested
+    // coast, so past the budget the copies that look smallest for what they cost
+    // go first (distance over their size, times the root of their triangles: a
+    // small plant far off before a boulder, a heavy tree before a light heap)
+    const triOf = (g) => (g.index ? g.index.count : g.attributes.position.count) / 3;
+    const all = [];
+    for (const [key, e] of byVar) {
+      e.tpl = await this.template(e.kd, e.v, e.lod); if (!e.tpl) continue;
+      e.per = e.tpl.reduce((t, part) => t + part.subs.length * triOf(part.geometry), 0);
+      for (const it of e.list) all.push([it, e]);
+    }
+    let sum = all.reduce((t, [, e]) => t + e.per, 0); const dropped = new Set();
+    if (sum > this.budget) {
+      const far = ([it, e]) => it.dist / (e.kd.size ?? 2) * Math.sqrt(e.per / 5000 + 0.1); all.sort((x, y) => far(y) - far(x));
+      for (const [it, e] of all) { if (sum <= this.budget) break; dropped.add(it); sum -= e.per; }
+      for (const e of byVar.values()) e.list = e.list.filter((it) => !dropped.has(it));
+    }
+    for (const [key, { kd, list, tpl, per }] of byVar) {
+      if (!tpl || !list.length) continue;
+      trisBy[kd.id] = (trisBy[kd.id] || 0) + Math.round(per * list.length);
       placed[kd.id] = (placed[kd.id] || 0) + list.length;
       const P = list.map((it) => this.placement(it.c, it.ox, it.oz, it.sc, it.yaw, kd.upright));
       tpl.forEach((part, pi) => {
@@ -247,7 +305,7 @@ export class SurfaceScatter {
             o++;
           });
         });
-        im.count = count; im.visible = count > 0; total += count;
+        im.count = count; im.visible = count > 0; total += count; tris += count * ((geoOf(im).index ? geoOf(im).index.count : geoOf(im).attributes.position.count) / 3);
         im.instanceMatrix.needsUpdate = true; im.instanceColor.needsUpdate = true;
       });
     }
@@ -265,7 +323,7 @@ export class SurfaceScatter {
       this.root.add(g); this.creatures.push({ key: c.key, group: g, update: data.update });
     }
     placed.shellback = this.creatures.length;
-    this.stats = { placed, instances: total, cells: this.cells.size };
+    this.stats = { placed, instances: total, tris: Math.round(tris), trisBy, dropped: dropped.size, cells: this.cells.size };
     this.building = false;
   }
 
@@ -295,8 +353,10 @@ export class SurfaceScatter {
     // (planet-view.js: albedo × sunC × 2.1 × N·L; three's Lambert is albedo / π × E × N·L)
     this.sun.color.setRGB(T[0], T[1] * 0.96, T[2] * 0.9); this.sun.intensity = 3.0 * lit;
     this.sun.position.copy(v.sun).normalize(); this.sun.target.position.set(0, 0, 0);
-    this.sky.color.setRGB(0.30, 0.56, 1.0).lerp(C.setRGB(0.30, 0.26, 0.62), 1 - smooth(0, 0.3, mu)); this.sky.groundColor.setRGB(0.2, 0.11, 0.07);
-    this.sky.intensity = Math.PI * 0.1 * day + 0.01;
+    this.sky.color.setRGB(0.30, 0.56, 1.0).lerp(C.setRGB(0.30, 0.26, 0.62), 1 - smooth(0, 0.3, mu)); this.sky.groundColor.setRGB(0.45, 0.25, 0.16);
+    // (the sky's light and the red ground's, strong enough that a stone or a trunk against the
+    // sun is a dark shape with its form, not a black cut-out: the planet's own shading has its haze)
+    this.sky.intensity = Math.PI * 0.35 * day + 0.01;
   }
 }
 

@@ -118,9 +118,16 @@ export function buildTile(field, { face, level, ix, iy, N = 32 }) {
   // its ring, one parent vertex beyond the edge as well)
   const n1p = N + 1, HPv = new Float64Array(n1p * n1p), freqP = Math.min(field.fullMaxFreq, TILE_DETAIL / (2 * spacing));
   const NP = N / 2, ringP = NP + 3, HPr = new Float64Array(ringP * ringP);
+  // (the estuary drowned in the parent's surface as well: else, as a tile
+  // morphs toward it, the levees it keeps rise through the water as dotted
+  // lines of shore)
+  const Cm = faceDir(face, a0 + size / 2, b0 + size / 2, {});
+  const nearE = field.rivers ? riversNear(field.rivers, Cm, (Math.PI / 2) / (1 << level) * 0.75 + 30e3 / field.R) : null;
+  const drownP = nearE && nearE.mouths.length;
   for (let J = 0; J < ringP; J++) for (let I = 0; I < ringP; I++) {
     faceDir(face, a0 + 2 * (I - 1) / N * size, b0 + 2 * (J - 1) / N * size, d);
     HPr[J * ringP + I] = field.height(d, freqP);
+    if (drownP) { const g = field._ground, river = g && g.x === d.x && g.y === d.y && g.z === d.z ? g.river ?? 1e5 : 1e5; HPr[J * ringP + I] = drownAt(nearE, d.x, d.y, d.z, field.R, HPr[J * ringP + I], river); }
     if (I >= 1 && J >= 1 && I <= NP + 1 && J <= NP + 1) HPv[2 * (J - 1) * n1p + 2 * (I - 1)] = HPr[J * ringP + I];
   }
   const flipP = quadFlips(HPr, NP);
@@ -166,14 +173,7 @@ export function buildTile(field, { face, level, ix, iy, N = 32 }) {
   // river's course drowned, as the sea drowns a river's mouth, so that the
   // river runs out into the sea in one body of water and not past islands and
   // levees a few decimetres high (each drawn with a shore of its own)
-  const nearE = field.rivers ? riversNear(field.rivers, C, (Math.PI / 2) / (1 << level) * 0.75 + 30e3 / R) : null;
-  if (nearE && nearE.mouths.length) for (let k = 0; k < ring * ring; k++) {
-    if (H[k] >= 4 || H[k] < -1.2) continue;
-    const fr = freshAt(nearE, D[3 * k], D[3 * k + 1], D[3 * k + 2], R, 0, FRESH);
-    if (!fr || fr[1] <= 0) continue;
-    const w = (1 - smooth(0.9 * fr[3], 1.4 * fr[3] + 150, fr[2])) * smooth(0, 0.6, fr[1]) * (1 - smooth(2, 4, H[k]));
-    if (w > 0) H[k] += (Math.min(H[k], -1.2) - H[k]) * w;
-  }
+  if (drownP) for (let k = 0; k < ring * ring; k++) H[k] = drownAt(nearE, D[3 * k], D[3 * k + 1], D[3 * k + 2], R, H[k], RV[k]);
   const rel = new Float32Array(nv * 3), dir = new Float32Array(nv * 3), h = new Float32Array(nv), grad = new Float32Array(nv * 3), rgb = new Uint8Array(nv * 4), skirt = new Float32Array(nv);
   const hc = new Float32Array(nv), gradc = new Float32Array(nv * 3), c = [0, 0, 0], hp = new Float32Array(nv);
   const riv = new Float32Array(nv * 4), flow = new Float32Array(nv * 3), fresh = new Float32Array(nv);
@@ -477,7 +477,58 @@ function riverAt(near, x, y, z, R, river, fx, fy, fz, spacingM, riv, flow, o, h,
 // the river's, and so are the lagoons and creeks it runs through; off the
 // mouth its plume, thinning as it spreads and slows; and all the water about
 // the mouth brackish and turbid, the tide stirring the mud.
-const MUD = [0.62, 0.58, 0.55], FRESH = [0, 0, 0, 0];
+const MUD = [0.62, 0.58, 0.55], FRESH = [0, 0, 0, 0], FRESH2 = [0, 0, 0, 0];
+
+// The estuary drowned (buildTile; the scatter's ground, terrain-worker.js):
+// the low ground along the last kilometres of a river's course, and all the
+// river's own water there (`river`: the landform's signed distance to its
+// edge, below zero in it), lowered to 1.2 m under the sea, so that the river
+// runs out into the sea as one body of water, not past islands and levees a
+// few decimetres high, nor as a river's surface standing among the sea's
+function drownAt(near, x, y, z, R, H, river = 1e5) {
+  if (H < -1.2 || H >= 6 || (H >= 4 && !(river < 15))) return H;
+  const fr = freshAt(near, x, y, z, R, 0, FRESH2);
+  if (!fr || fr[1] <= 0) return H;
+  // (and a fringe of its banks, or a sliver of them shows between the two waters)
+  const wet = river < 15 ? smooth(0.15, 0.55, fr[1]) * (1 - smooth(3, 6, H)) * (1 - smooth(4, 15, river)) : 0;
+  const w = Math.max(wet, (1 - smooth(0.9 * fr[3], 1.4 * fr[3] + 150, fr[2])) * smooth(0, 0.6, fr[1]) * (1 - smooth(2, 4, H)));
+  if (!(w > 0)) return H;
+  // (no ground left a few centimetres over the water: such slivers, the
+  // tops of levees half drowned, drew as dotted lines of shore across it)
+  const H2 = H + (Math.min(H, -1.2) - H) * w;
+  return w > 0.02 && H2 < 0.4 ? Math.min(H2, -0.2 - w) : H2;
+}
+
+/**
+ * The ground at a unit direction as the tiles draw it, for the scatter
+ * (terrain-worker.js): its height at `freq` (the estuary drowned) and, near
+ * one of the great rivers, the signed distance to the edge of its water (m,
+ * below zero in it) and its half width, else 5000 and 0; and how fresh the
+ * water about a river's mouth is there (freshAt), else 0.
+ * `near`: riversNear about the place (nearGround).
+ */
+export function nearGround(field, C, angle) { return field.rivers ? riversNear(field.rivers, C, angle) : null; }
+export function groundAt(field, near, q, freq, out) {
+  let H = field.height(q, freq);
+  const g = field._ground, river = g && g.x === q.x && g.y === q.y && g.z === q.z ? g.river ?? 1e5 : 1e5;
+  out[1] = 5000; out[2] = 0; out[3] = 0;
+  if (near) {
+    if (near.mouths.length) { H = drownAt(near, q.x, q.y, q.z, field.R, H, river); const fr = freshAt(near, q.x, q.y, q.z, field.R, 0, FRESH2); if (fr) out[3] = fr[0]; }
+    const S = near.S; let best = Infinity, bs = -1, bt = 0;
+    for (const s of near.list) {
+      const ax = S[s], ay = S[s + 1], az = S[s + 2], bx = S[s + 3] - ax, by = S[s + 4] - ay, bz = S[s + 5] - az;
+      const t = Math.max(0, Math.min(1, ((q.x - ax) * bx + (q.y - ay) * by + (q.z - az) * bz) / (bx * bx + by * by + bz * bz)));
+      const dx = q.x - ax - bx * t, dy = q.y - ay - by * t, dz = q.z - az - bz * t, d2 = dx * dx + dy * dy + dz * dz;
+      if (d2 < best) { best = d2; bs = s; bt = t; }
+    }
+    if (bs >= 0) {
+      const dist = Math.sqrt(best) * field.R, half = S[bs + 6] + (S[bs + 7] - S[bs + 6]) * bt;
+      if (dist < half + 2500) { out[1] = Math.max(-2000, Math.min(river, 5000)); out[2] = half; }
+    }
+  }
+  out[0] = H;
+  return out;
+}
 function freshAt(near, x, y, z, R, spacingM, out) {
   let f = 0, est = 0, e5 = 0, dc = Infinity, half = 300;
   for (const m of near.mouths) {

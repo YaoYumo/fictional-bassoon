@@ -411,8 +411,17 @@ loading screen says why.
       - the red beach sand gives way to the river's mud.
       The landform's channel maze at a mouth (mud islands and levees a few decimetres high, each
       drawing its own shore) is drowned. Within about 1.4 half-widths of the course, low ground in
-      the estuary is lowered to 1.2 m under water, so the mouth is one open body of water. The water
-      there is murkier and the bed shows less.
+      the estuary is lowered to 1.2 m under water, so the mouth is one open body of water. So are
+      the river's own water there and a 15 m fringe of its banks, so the river surface never stands
+      among the sea's, with a sliver of bank between them (terrain-field.js `drownAt`).
+      Ground the drowning only half lowers, left a few centimetres above the water, is pushed
+      under it too: such slivers drew as rows of dots across the open water. The coarser parent
+      heights a tile blends towards at its edges are drowned the same way, so no tile's border
+      raises a levee back out of the mouth.
+      - Where the tiles still draw one part as sea and the next as river, both are shaded as the
+        same estuary water (planet-view.js `estK`, from the freshness): one muddy colour, a murk
+        that hides the bed, the same small chop drifting on the outflow and the same roughness. The
+        river's bank foam and the sea's swash stop there, so no seam shows where the two meet.
   - River markers (the 河流标记 checkbox): each river has a name label, which sits halfway along
     the river from orbit and on the nearest stretch below ~265 km. Within ~1,270 km there are also
     labels for its source and its mouth. Clicking one shows its length and both ends. The course
@@ -553,16 +562,37 @@ loading screen says why.
   1.5 km the ground carries its plants, stones and creatures: 风梳木, 铜卷叶, 潮扇, 霜绒毯, 盐窗囊,
   石块 and 叠甲兽.
   - **Where they go:** each kind has a grid of cells about the camera (from 4 m for the small
-    plants to 20 m for the creatures, reaching 30–240 m out). A cell is kept by a fixed chance
-    weighted by the habitat maps (so by the sun, currents and humidity above), a patchy noise
-    for thick and thin stands, and the kind's own height and slope band. 潮扇 keeps to the
-    intertidal, stones to steeper ground. Nothing is placed under the sea.
+    plants to 22 m for the boulders, reaching 30–260 m out). A cell is kept by a fixed chance,
+    a patchy noise for thick and thin stands, and the kind's own height and slope band.
+    - The chance is weighted by the habitat maps, so by the sun, currents and humidity above. It
+      uses each map's largest value within two cells (~13 km). A tide band or fog corridor metres
+      wide is only a speckle in the maps, so the maps say which country a species lives in and
+      the ground close by says where in it.
+    - 潮扇 keeps to the intertidal. Nothing but the bank stones goes into a river's water.
+  - **Stones:** the 21 hand-made stones (3–35 cm as modelled) are drawn ×6–14 as boulders, the
+    largest some 2–5 m:
+    - alone or a few together on the land, more on steep ground;
+    - heaped along the coasts into rocky beaches and reefs, from 1.8 m under the sea to ~4 m up,
+      broken by stretches of open shore, but not in an estuary. Those under water are sunk by its
+      depth, so only their tops break the surface;
+    - in rows along both banks of the great rivers, at the water's edge and a little into it.
+    Past 20 m they use the light LOD, and a third LOD (~12% of the triangles) past 50 m.
+    They are drawn about twice as light as the specimen (the assets' sun is dimmer than the
+    ground's own shading, and the scanned map is a dark grey), so they read as the ground's rock.
   - **Ground:** the ground height and slope come from the terrain field in a worker of its own
-    (the `ground` message of terrain-worker.js), on the drawn (exaggerated) surface.
+    (the `ground` message of terrain-worker.js, terrain-field.js `groundAt`), on the drawn
+    (exaggerated) surface, with the estuaries drowned as the tiles draw them. Near a great river
+    it also gives the distance to the water's edge and the river's half width.
   - **Colonies:** plants come in colonies, and 盐窗囊 grows in lines along the cracks.
   - **Drawing:** copies are instanced: one InstancedMesh for each part of each specimen. Past
-    30 m (60 m for 风梳木) the light LOD is used. 叠甲兽 are skinned copies, each breathing in place.
-  - **Light:** the sun's colour through the air and the sky's light light them.
+    30 m (12 m for 铜卷须 and 潮扇, 45 m for 风梳木, 20 m for the stones) the light LOD is used. Past a
+    budget of 2.5 million triangles the copies that look smallest for what they cost go first
+    (distance over size, times the square root of their triangles: a 27 cm plant 30 m off before
+    a boulder, a 风梳木 of ~35k triangles before a heap of stones at the same distance). A forested coast with a reef
+    could otherwise draw 5–11 million. The small plants reach 30–40 m out. Nothing new is built while terrain tiles
+    are still loading. 叠甲兽 are skinned copies, each breathing in place.
+  - **Light:** the sun's colour through the air, plus the sky's light and the red ground's bounce
+    (strong enough that a stone or a trunk against the sun keeps its form instead of going black).
   - **Options:** `?assets=0` turns them off. The camera may now come down to 4 m above the drawn
     ground.
 - **植物:** the five generators run live in a worker. Every parameter has a slider, there are

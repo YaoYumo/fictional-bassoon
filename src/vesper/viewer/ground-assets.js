@@ -18,21 +18,21 @@ const triOf = (g) => (g.index ? g.index.count : g.attributes.position.count) / 3
 // ---------------------------------------------------------------- 石块
 const rocks = {
   id: 'rocks', zh: '石块', en: 'Rocks', kind: 'ground', tint: '#8a7d70',
-  size: [0.03, 1.4], groundColor: '#54392c',
-  about: ['潮间带、河滩与坡脚的碎石', '21 块原模型石头按种子散布：少数大石，小石挤在它们周围，各自转向、微倾、半埋进地面，互不穿插。'],
-  defaults: { seed: 21, count: 28, spread: 1.1, size: 2.5, sink: 0.15, clump: 0.6, layout: false, lod: 0 },
+  size: [0.3, 5], groundColor: '#54392c',
+  about: ['海岸礁石滩、河流两岸与坡脚的大石块', '21 块原模型石头放大成巨石按种子散布：少数大石，小石挤在它们周围，各自转向、微倾、半埋进地面，互不穿插。星球上沿海岸堆成礁石滩，沿大河两岸成排。'],
+  defaults: { seed: 21, count: 12, spread: 5, size: 10, sink: 0.25, clump: 0.6, layout: false, lod: 0 },
   seeds: [21, 7, 390, 1204, 66, 5150],
   params: [
     { key: 'count', zh: '石块数量', min: 4, max: 80, step: 1 },
-    { key: 'spread', zh: '散布半径 (m)', min: 0.4, max: 5, step: 0.1 },
-    { key: 'size', zh: '尺度（× 原模型）', min: 1, max: 6, step: 0.1, note: '原模型 3–35 cm；× 2.5 时最大的约 0.9 m' },
+    { key: 'spread', zh: '散布半径 (m)', min: 0.4, max: 12, step: 0.1 },
+    { key: 'size', zh: '尺度（× 原模型）', min: 1, max: 16, step: 0.1, note: '原模型 3–35 cm；× 10 时最大的约 3.5 m' },
     { key: 'sink', zh: '埋深', min: 0, max: 0.5, step: 0.01, note: '埋进地面的比例' },
     { key: 'clump', zh: '成堆', min: 0, max: 1, step: 0.05, note: '0 均匀散开 / 1 小石挤在大石周围' },
   ],
   async build(opts) {
     const gltf = await load('design/vesper/ground/rocks/rocks.glb');
     const info = gltf.parser.json.scenes[0].extras, stones = info.stones;
-    const lod = opts.lod ? 1 : 0, mesh = (i) => gltf.scene.getObjectByName(`${stones[i].name}_LOD${lod}`) || gltf.scene.getObjectByName(`${stones[i].name}_LOD0`);
+    const lod = Math.min(2, Math.max(0, Math.round(+opts.lod || 0))), mesh = (i) => gltf.scene.getObjectByName(`${stones[i].name}_LOD${lod}`) || gltf.scene.getObjectByName(`${stones[i].name}_LOD1`) || gltf.scene.getObjectByName(`${stones[i].name}_LOD0`);
     const g = fork(opts.seed >>> 0, 31), k = opts.size;
     const placed = [];
     if (opts.layout) {

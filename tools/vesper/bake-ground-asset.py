@@ -10,7 +10,7 @@ rocks (石块): the atlas sheet of 21 stones, laid out in rows, becomes 21 separ
   its foot at y = 0 and centred on x/z (metres as modelled: 3 to 35 cm). The tripo scan has holes,
   inward faces and inner sheets, so each stone is rebuilt as a closed skin (voxels -> marching cubes,
   pulled back onto the scan) with its own UV atlas, and the scan's colour and normal map are baked onto
-  it. LOD1 is about 30% (meshoptimizer). The extras list each stone's size. -> design/vesper/ground/rocks/rocks.glb
+  it. LOD1 is about 30% (meshoptimizer), LOD2 about 8% (the planet's far boulders). The extras list each stone's size. -> design/vesper/ground/rocks/rocks.glb
 
 shellback (叠甲兽): the skinned, animated walker as it is (rig, skin, the two clips), with its
   textures brought down from 8K/4K to 2K (the spec's 1-2K). The extras give its length, the clips and
@@ -303,10 +303,14 @@ def bake_rocks(src, out, size=2048):
         g.mesh(f'rock{i:02d}_LOD0', P0, N0, UV0, I0, m)
         P1, N1, UV1, I1 = decimate(P0, N0, UV0, I0, 0.3)
         g.mesh(f'rock{i:02d}_LOD1', P1, N1, UV1, I1, m)
-        stones.append({'name': f'rock{i:02d}', 'source': b['name'], 'size': b['size'].round(4).tolist(), 'tris': [int(len(I0)), int(len(I1))]})
+        # LOD2 ~8%: the boulders the planet scatters (surface-scatter.js) past some 110 m
+        P2, N2, UV2, I2 = decimate(P0, N0, UV0, I0, 0.08, 0.08)
+        if len(I2) >= len(I1) * 0.6: P2, N2, UV2, I2 = decimate(P1, N1, UV1, I1, 0.3, 0.1)
+        g.mesh(f'rock{i:02d}_LOD2', P2, N2, UV2, I2, m)
+        stones.append({'name': f'rock{i:02d}', 'source': b['name'], 'size': b['size'].round(4).tolist(), 'tris': [int(len(I0)), int(len(I1)), int(len(I2))]})
         print(f'  rock{i:02d}: {b["size"].round(3)} m, {b["flip"]} inward / {b["drop"]} inner scan faces, closed by {b["close"]} voxels, {len(I0)} -> {len(I1)} tris, {b["far"] * 100:.1f}% of its texels bridge a hole')
     g.write(out, extras={'kind': 'vesper-rocks', 'stones': stones, 'units': 'm', 'foot': 'y = 0, centred on x/z', 'closed': True})
-    print(f'rocks: {len(stones)} stones, {sum(s["tris"][0] for s in stones)} / {sum(s["tris"][1] for s in stones)} tris, {Path(out).stat().st_size / 1e6:.2f} MB')
+    print(f'rocks: {len(stones)} stones, {sum(s["tris"][0] for s in stones)} / {sum(s["tris"][1] for s in stones)} / {sum(s["tris"][2] for s in stones)} tris, {Path(out).stat().st_size / 1e6:.2f} MB')
 
 
 # ----------------------------------------------------------------------------- shellback
